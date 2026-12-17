@@ -69,9 +69,43 @@ details #mem{height:130px}
     <select id="llmEngine"><option value="gemini">Gemini（オンライン）</option><option value="webllm">WebLLM（ローカル）</option></select>
     <div class="row"><span id="webllmStatus">WebLLM: 未接続</span><button type="button" id="webllmToggle">接続・モデル読込</button></div>
     <label>ローカルモデル</label>
-    <select id="webllmModel"><option value="Qwen2.5-0.5B-Instruct-q4f16_1-MLC">Qwen2.5 0.5B Instruct（軽量・初期モデル）</option></select>
+    <select id="webllmModel">
+        <optgroup label="軽量（VRAM 〜1GB・スマホ向け）">
+          <option value="Qwen2.5-0.5B-Instruct-q4f16_1-MLC">Qwen2.5 0.5B・4bit量子化 f16（945MB・標準）</option>
+          <option value="Qwen2.5-0.5B-Instruct-q4f32_1-MLC">Qwen2.5 0.5B・4bit量子化 f32（1060MB・f16非対応GPU向け）</option>
+          <option value="Qwen2.5-0.5B-Instruct-q0f16-MLC">Qwen2.5 0.5B・量子化なし f16（1624MB・高品質）</option>
+          <option value="Llama-3.2-1B-Instruct-q4f16_1-MLC">Llama 3.2 1B・4bit f16（879MB）</option>
+          <option value="SmolLM2-360M-Instruct-q4f16_1-MLC">SmolLM2 360M・4bit f16（376MB・最軽量/日本語は弱い）</option>
+        </optgroup>
+        <optgroup label="中量（VRAM 1.5〜3GB・日本語を試す本命）">
+          <option value="gemma-2-2b-jpn-it-q4f16_1-MLC">Gemma2 2B 日本語特化・4bit f16（1895MB）★</option>
+          <option value="gemma-2-2b-jpn-it-q4f32_1-MLC">Gemma2 2B 日本語特化・4bit f32（2509MB）</option>
+          <option value="Qwen2.5-1.5B-Instruct-q4f16_1-MLC">Qwen2.5 1.5B・4bit f16（1630MB）</option>
+          <option value="Qwen2.5-1.5B-Instruct-q4f32_1-MLC">Qwen2.5 1.5B・4bit f32（1889MB）</option>
+          <option value="Qwen3-1.7B-q4f16_1-MLC">Qwen3 1.7B・4bit f16（2037MB・思考オフで使用）</option>
+          <option value="Qwen3-1.7B-q4f32_1-MLC">Qwen3 1.7B・4bit f32（2635MB）</option>
+          <option value="Qwen2.5-3B-Instruct-q4f16_1-MLC">Qwen2.5 3B・4bit f16（2505MB）</option>
+          <option value="Qwen2.5-3B-Instruct-q4f32_1-MLC">Qwen2.5 3B・4bit f32（2894MB）</option>
+          <option value="Llama-3.2-3B-Instruct-q4f16_1-MLC">Llama 3.2 3B・4bit f16（2264MB）</option>
+        </optgroup>
+        <optgroup label="大型（VRAM 3.5GB〜・PC向け）">
+          <option value="Qwen3-4B-q4f16_1-MLC">Qwen3 4B・4bit f16（3432MB・思考オフで使用）</option>
+          <option value="Phi-3.5-mini-instruct-q4f16_1-MLC-1k">Phi-3.5 mini・4bit f16・文脈1k（2520MB）</option>
+          <option value="Qwen2.5-7B-Instruct-q4f16_1-MLC">Qwen2.5 7B・4bit f16（5107MB）</option>
+          <option value="Llama-3.1-8B-Instruct-q4f16_1-MLC">Llama 3.1 8B・4bit f16（5001MB）</option>
+          <option value="Qwen3-8B-q4f16_1-MLC">Qwen3 8B・4bit f16（5696MB・思考オフで使用）</option>
+          <option value="gemma-2-9b-it-q4f16_1-MLC">Gemma2 9B・4bit f16（6422MB）</option>
+        </optgroup>
+      </select>
+    <label>モデルIDを直接入力（入れた場合はこちらを優先。WebLLM対応の任意ID）</label>
+    <input type="text" id="webllmModelCustom" placeholder="例: Llama-3.2-3B-Instruct-q4f32_1-MLC">
+    <label style="display:flex;gap:6px;align-items:center"><input type="checkbox" id="autoRestore" style="width:auto" checked>起動時に前回のアバターを自動で開く（外して再読み込みすると、LLM検証でGPUメモリを節約できます）</label>
+    <label>ローカルLLMのプロンプトの長さ（落ちるときは短く）</label>
+    <select id="webllmPrompt"><option value="0">通常（長い・大きいモデル向け）</option><option value="1">短縮（約750文字）</option><option value="2">極小（約300文字・記憶なし）</option></select>
     <div id="webllmProgress" style="font-size:12px;color:var(--dim);min-height:1.4em">WebLLMは接続時にモデルをダウンロードします。</div>
     <button type="button" id="webllmTest" disabled>WebLLM単独テスト（短文）</button>
+    <button type="button" id="gpuInfo">GPU情報を表示</button>
+    <div style="font-size:12px;color:var(--dim)">GPUメモリが足りないと、生成中に「Object has already been disposed」で落ちます。落ちたら一段小さいモデルへ。スマホは VRAM 1GB 以下が目安です。</div>
     <label>Gemini APIキー</label><input type="password" id="key"><label style="display:flex;gap:6px;align-items:center"><input type="checkbox" id="saveKey" style="width:auto">APIキーをこのブラウザに保存する</label>
     <label>モデル名</label><input type="text" id="model" value="gemini-3.5-flash-lite">
     <label>キャラ設定</label>
@@ -104,7 +138,28 @@ document.getElementById('geminiStatus').textContent='Gemini: JavaScript起動中
 // AIVtuber WebLLM module
 // LLM adapter contract: connect(config), generate(request), disconnect(), capabilities.
 // WebLLM itself is imported lazily so it is not downloaded until the module is connected.
-function createWebLLMModule({ onProgress = () => {} } = {}) {
+// 通常は0.2.82のまま。0.2.83〜0.2.88は形状キャッシュの不具合あり、0.2.89で修正済み(要実機確認)。
+const WEBLLM_VERSION = '0.2.82';
+function createWebLLMModule({ onProgress = () => {}, onLost = () => {} } = {}) {
+  // 小さいローカルモデル向けの上限。長いプロンプトは遅く、GPUメモリも多く使う。
+  const MAX_TURNS = 4, MAX_CHARS = 250;
+  let lastGpuNote = '', lastPromptChars = 0, activeModelIdForMsg = '';
+  // WebGPUデバイスが失われるとTVMが全オブジェクトを自動解放し、その後の生成が
+  // 「Object has already been disposed」になる。原因(OOM・バックグラウンド化など)をコンソール出力から拾って表示する。
+  // WebLLM内部のloglevelは最初のimport時にconsole.errorを束ねるので、import前にフックを差しておく。
+  // フック本体は1つだけ。記録して本物のconsole.errorへ流す(解除後に呼ばれても安全)。
+  const realConsoleError = console.error;
+  const gpuHook = (...args) => {
+    try {
+      const m = args.map(x => typeof x === 'string' ? x : (x?.message || x?.reason || (() => { try { return JSON.stringify(x); } catch { return String(x); } })() || '')).join(' ');
+      if (/Device (was )?lost|insufficient memory|WebGPU error|uncaptured/i.test(m)) lastGpuNote = m.slice(0, 300);
+    } catch {}
+    return realConsoleError.apply(console, args);
+  };
+  const installGpuHook = () => { if (console.error !== gpuHook) console.error = gpuHook; };
+  const removeGpuHook = () => { if (console.error === gpuHook) console.error = realConsoleError; };
+  const stripThink = s => String(s || '').replace(/<think>[\s\S]*?<\/think>/g, '').trim();   // 思考過程のタグは捨てる
+  const isLost = e => /already been disposed|device.*lost|Model not loaded|ModelNotLoaded|Instance\.dispose/i.test(String(e?.message || e));
   let engine = null;
   let connected = false;
   let loading = null;
@@ -123,6 +178,7 @@ function createWebLLMModule({ onProgress = () => {} } = {}) {
       if (loading) return loading;
       const modelId = config.modelId || 'Qwen2.5-0.5B-Instruct-q4f16_1-MLC';
       shuttingDown = false;
+      installGpuHook();
       loading = (async () => {
         if (!globalThis.isSecureContext) {
           throw new Error('WebGPUにはHTTPSなどのセキュアコンテキストが必要です。GitHub Pages等のHTTPS上で開いてください');
@@ -132,13 +188,23 @@ function createWebLLMModule({ onProgress = () => {} } = {}) {
         }
         onProgress({ progress: 0, text: 'WebLLMライブラリを読み込んでいます…' });
         // 既知のshapeCache破棄不具合を避けるため0.2.82に固定。0.2.83以降でObject has already been disposedの報告あり。
-        const webllm = await import('https://esm.run/@mlc-ai/web-llm@0.2.82');
+        const webllm = await import(`https://esm.run/@mlc-ai/web-llm@${WEBLLM_VERSION}`);
         onProgress({ progress: 0, text: 'モデルデータを確認・ダウンロードしています（初回は時間がかかります）' });
-        const created = await webllm.CreateMLCEngine(modelId, {
-          initProgressCallback: report => onProgress(report),
-        });
+        const make = () => webllm.CreateMLCEngine(modelId, { initProgressCallback: report => onProgress(report) });
+        let created;
+        try {
+          created = await make();
+        } catch (e) {
+          // 解放後の再取得で「モデルが見つからない」場合は、壊れたキャッシュを消して1回だけ取り直す。
+          if (/not found|cannot find|ModelNotFound|見つから|404/i.test(String(e?.message || e)) && typeof webllm.deleteModelAllInfoInCache === 'function') {
+            onProgress({ progress: 0, text: 'モデルが見つからないため、キャッシュを消して再取得します…' });
+            await webllm.deleteModelAllInfoInCache(modelId);
+            created = await make();
+          } else throw e;
+        }
         engine = created;
         activeModelId = modelId;
+        activeModelIdForMsg = modelId;
         connected = true;
         onProgress({ progress: 1, text: 'モデル準備完了' });
       })();
@@ -148,6 +214,7 @@ function createWebLLMModule({ onProgress = () => {} } = {}) {
         engine = null;
         connected = false;
         activeModelId = null;
+        removeGpuHook();
         throw error;
       } finally {
         loading = null;
@@ -157,32 +224,29 @@ function createWebLLMModule({ onProgress = () => {} } = {}) {
     async generate(request = {}) {
       // 呼び出しをキューに積む。同一エンジンへの会話と記憶整理の同時実行を防止。
       const run = generationQueue.then(async () => {
-        if (shuttingDown || !connected || !engine) throw new Error('WebLLMが接続されていません（解放中または未接続）');
+        if (shuttingDown || !connected || !engine) throw new Error('WebLLMが接続されていません（解放中、またはGPU資源が解放済み）');
         const currentEngine = engine;
         const messages = [];
         if (request.system) messages.push({ role: 'system', content: String(request.system) });
-        for (const item of (request.contents || [])) {
-          const role = item.role === 'model' || item.role === 'assistant' ? 'assistant' : 'user';
-          const parts = item.parts || [];
-          const text = [];
-          for (const part of parts) {
-            if (part.inlineData || part.inline_data) {
-              throw new Error('WebLLMは画像入力に対応していません。Geminiを選択してください');
-            }
-            if (typeof part.text === 'string') text.push(part.text);
-          }
-          if (text.length) messages.push({ role, content: text.join('\n') });
-        }
+        const turns = request.maxTurns || MAX_TURNS, chars = request.maxChars || MAX_CHARS;
+        let items = (request.messages || []).slice(-turns);
+        while (items.length && items[0].role === 'assistant') items = items.slice(1);
+        items.forEach((item, idx) => {
+          if (item.images && item.images.length) throw new Error('WebLLMは画像入力に対応していません。Geminiを選択してください');
+          let c = String(item.text ?? '');
+          if (!c) return;
+          if (idx < items.length - 1 && c.length > chars) c = c.slice(0, chars) + '…';
+          messages.push({ role: item.role === 'assistant' ? 'assistant' : 'user', content: c });
+        });
         if (!messages.length) messages.push({ role: 'user', content: 'こんにちは' });
-        const options = {
-          messages,
-          temperature: request.json === false ? 0.7 : 0.2,
-          max_tokens: 512,
-          stream: false,
-        };
+        lastPromptChars = messages.reduce((n, m) => n + m.content.length, 0);
+        const options = { messages, temperature: request.json === false ? 0.7 : 0.2, max_tokens: 512, stream: false };
+        if (/Qwen3/i.test(activeModelId || '')) options.extra_body = { enable_thinking: false };   // Qwen3は既定で長い思考を出すので止める
         // json_object grammar matcher は環境によって初期化エラーになるため指定しない。
-        const result = await currentEngine.chat.completions.create(options);
-        return result.choices?.[0]?.message?.content || '';
+        try {
+          const result = await currentEngine.chat.completions.create(options);
+          return stripThink(result.choices?.[0]?.message?.content);
+        } catch (e) { throw await recover(e); }
       });
       // 失敗しても次の要求がキュー詰まりしないよう、内部キューは必ず解決状態へ戻す。
       generationQueue = run.then(() => undefined, () => undefined);
@@ -192,16 +256,21 @@ function createWebLLMModule({ onProgress = () => {} } = {}) {
     async testGeneration() {
       const run = generationQueue.then(async () => {
         if (shuttingDown || !connected || !engine) throw new Error('WebLLM未接続');
-        // AIVtuberの履歴・system prompt・JSON指示を通さず、WebLLMに短い単独入力だけを送る。
-        const result = await engine.chat.completions.create({
-          messages: [{ role: 'user', content: 'こんにちは。短く挨拶してください。' }],
-          temperature: 0.1, max_tokens: 48, stream: false,
-        });
-        return result.choices?.[0]?.message?.content || '(空の応答)';
+        lastPromptChars = 20;
+        try {
+          // AIVtuberの履歴・system prompt・JSON指示を通さず、WebLLMに短い単独入力だけを送る。
+          const result = await engine.chat.completions.create({
+            messages: [{ role: 'user', content: 'こんにちは。短く挨拶してください。' }],
+            temperature: 0.1, max_tokens: 48, stream: false,
+          });
+          return stripThink(result.choices?.[0]?.message?.content) || '(空の応答)';
+        } catch (e) { throw await recover(e); }
       });
       generationQueue = run.then(() => undefined, () => undefined);
       return run;
     },
+
+    lastGpuNote() { return lastGpuNote; },
 
     async disconnect() {
       // 新しい生成を止め、進行中・待機中の生成が終わってからGPU資源を解放する。
@@ -211,9 +280,22 @@ function createWebLLMModule({ onProgress = () => {} } = {}) {
       const old = engine;
       engine = null;
       activeModelId = null;
-      if (old && typeof old.unload === 'function') await old.unload();
+      try { if (old && typeof old.unload === 'function') await old.unload(); } catch (e) { console.warn('unload失敗(無視)', e); }
+      removeGpuHook();
     },
   };
+  // GPU資源が失われたエンジンは使い回せない。接続状態を落として、つなぎ直しを促す。
+  async function recover(e) {
+    if (!isLost(e)) return e;
+    const old = engine;
+    engine = null; connected = false; activeModelId = null;
+    try { if (old && typeof old.unload === 'function') await old.unload(); } catch {}
+    try { onLost(); } catch {}
+    const note = lastGpuNote;   // フック解除前に控える
+    removeGpuHook();
+    return new Error('WebLLMのGPU資源が解放されました（' + String(e?.message || e) + '）。' + (note ? 'GPU: ' + note + ' ' : '') +
+      'GPUメモリ不足で落ちた可能性が高いです。より小さいモデル（目安: VRAM 1GB以下）を選び、「接続・モデル読込」からつなぎ直してください。（モデル: ' + (activeModelIdForMsg || '?') + '、プロンプト約' + lastPromptChars + '文字）');
+  }
   return module;
 }
 
@@ -253,7 +335,6 @@ $('voiceMode').value=store.get('voiceMode','web');$('voiceMode').addEventListene
 const vv=window.visualViewport;
 function fitVh(){document.documentElement.style.setProperty('--vh',(vv?vv.height:innerHeight)+'px');scrollTo(0,0)}
 if(vv){vv.addEventListener('resize',fitVh);vv.addEventListener('scroll',fitVh)}addEventListener('resize',fitVh);fitVh();
-let pendingImg=null,lastMe=null;
 // イベントバス：on() は解除関数を返す。既存の Bus.on(...) 呼び出しはそのまま動く。
 const Bus={
   h:{},
@@ -293,6 +374,7 @@ const ModuleManager=(()=>{
         await mod.disconnect?.();states.set(id,'registered');notify(id);
       }catch(err){states.set(id,'error');notify(id);throw err}
     },
+    markLost(id){if(!modules.has(id))return;cleanups.delete(id);states.set(id,'registered');notify(id)},
     list(){return [...modules.values()].map(mod=>({id:mod.id,type:mod.type||'unknown',status:states.get(mod.id)||'registered',capabilities:mod.capabilities||{}}))}
   };
 })();
@@ -300,8 +382,14 @@ const ModuleManager=(()=>{
 // ===== モジュール1: チャットUI =====
 const log=$('log');
 function bubble(cls,text,meta){const d=document.createElement('div');d.className='m '+cls;d.textContent=text;if(meta){const s=document.createElement('small');s.textContent=meta;d.appendChild(s)}log.appendChild(d);log.scrollTop=log.scrollHeight;return d}
-$('form').addEventListener('submit',e=>{e.preventDefault();let t=$('in').value.trim();if(!t&&!pendingImg)return;if(!t)t='これを見て';try{speechSynthesis.speak(new SpeechSynthesisUtterance(''))}catch{}try{AC.resume()}catch{}$('in').value='';Bus.emit('user:text',t)});
-Bus.on('user:text',t=>{lastMe=bubble('me',(pendingImg?'📷 ':'')+t)});
+$('form').addEventListener('submit',e=>{
+  e.preventDefault();let t=$('in').value.trim();if(!t&&!Attach.has())return;
+  if(Attach.has()&&!BrainRouter.supports('image')){Bus.emit('error','選択中のLLMは画像入力に未対応です。Geminiに切り替えるか、画像なしで送信してください');return}
+  if(!t)t='これを見て';
+  try{speechSynthesis.speak(new SpeechSynthesisUtterance(''))}catch{}try{AC.resume()}catch{}
+  $('in').value='';Bus.emit('user:input',{text:t,image:Attach.take(),source:'text'});   // 入力は必ずこの1イベントに集約(文字・画像・音声認識の結果)
+});
+Bus.on('user:input',i=>bubble('me',(i.image?'📷 ':'')+(i.source==='voice'?'🎤 ':'')+i.text));
 Bus.on('brain:thinking',on=>{$('send').disabled=on;$('mic').disabled=on});
 Bus.on('brain:out',o=>bubble('ai',o.speech,`感情: ${Object.entries(o.emotions).filter(e=>e[1]>=.05).sort((a,b)=>b[1]-a[1]).map(e=>e[0]+' '+e[1].toFixed(1)).join(' ')||'neutral'} / 動作: ${o.gesture}`));
 Bus.on('error',m=>bubble('sys',m));
@@ -343,6 +431,13 @@ const BODY='\n\n【体について】あなたはVRMアバターの体を持っ�
 let history=[];try{history=JSON.parse(store.get('hist','[]'))}catch{}
 let since=+store.get('since','0')||0;
 const speechOf=c=>{if(c.role==='user')return c.parts[0].text;const p=parseJsonObject(c.parts?.[0]?.text);return p.value?.speech??c.parts?.[0]?.text??''};
+// 保存形式(Gemini風)の履歴を、LLM共通の中立形式へ変換する。各LLMモジュールが自分のAPI形式へ変換する。
+const toMessages=(h,img)=>{
+  const ms=h.map(c=>({role:c.role==='user'?'user':'assistant',text:String(c.parts?.[0]?.text??'')}));
+  while(ms[0]?.role==='assistant')ms.shift();
+  if(img&&ms.length)ms[ms.length-1].images=[img];
+  return ms;
+};
 const saveHist=()=>{history=history.slice(-24);store.set('hist',JSON.stringify(history));store.set('since',String(since))};
 for(const c of history)bubble(c.role==='user'?'me':'ai',speechOf(c));
 // Geminiを独立したLLMモジュールとして定義。会話処理側はAPI実装を直接知らない。
@@ -352,12 +447,13 @@ const GeminiModule={
   async connect(){this.connected=true},
   async generate(request){
     if(!this.connected)throw new Error('Geminiモジュールが接続されていません。設定から接続してください');
-    const key=$('key').value.trim();
+    const {key,model}=this.getConfig?.()||{};
     if(!key)throw new Error('Gemini APIキーを設定に入力してください');
-    const contents=request.contents||[],sys=request.system||'',json=request.json!==false;
+    const sys=request.system||'',json=request.json!==false;
+    const contents=(request.messages||[]).map(m=>({role:m.role==='assistant'?'model':'user',parts:[{text:m.text},...(m.images||[]).map(i=>({inlineData:{mimeType:i.mime,data:i.b64}}))]}));
     const controller=new AbortController();this.controllers.add(controller);
     try{
-      const r=await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent($('model').value)}:generateContent?key=${encodeURIComponent(key)}`,{
+      const r=await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent?key=${encodeURIComponent(key)}`,{
         method:'POST',headers:{'Content-Type':'application/json'},signal:controller.signal,
         body:JSON.stringify({systemInstruction:{parts:[{text:sys}]},contents,generationConfig:json?{responseMimeType:'application/json',temperature:1}:{temperature:0}})});
       const j=await r.json();
@@ -368,6 +464,7 @@ const GeminiModule={
   async disconnect(){this.connected=false;for(const c of this.controllers)c.abort();this.controllers.clear()},
   getStatus(){return this.connected?'connected':'disconnected'}
 };
+GeminiModule.getConfig=()=>({key:$('key').value.trim(),model:$('model').value});   // 画面の値は外から渡す(モジュールはDOMを知らない)
 ModuleManager.register(GeminiModule);
 await ModuleManager.connect('gemini'); // 現行版と同じく、起動時はGeminiを接続状態にする。
 const updateGeminiModuleUI=()=>{
@@ -385,7 +482,7 @@ Bus.on('module:status',e=>{if(e.id==='gemini')updateGeminiModuleUI()});
 updateGeminiModuleUI();
 
 // WebLLMは独立モジュール。登録だけ行い、重いモデル読込はユーザーが接続操作した時だけ実行する。
-const WebLLMModule=createWebLLMModule({onProgress:p=>{
+const WebLLMModule=createWebLLMModule({onLost:()=>ModuleManager.markLost('webllm'),onProgress:p=>{
   const pct=Number.isFinite(p.progress)?Math.round(p.progress*100):0;
   $('webllmProgress').textContent=(p.text||'モデルを準備中…')+(p.progress!=null?' '+pct+'%':'');
 }});
@@ -399,9 +496,26 @@ const updateWebLLMUI=()=>{
   $('llmEngine').querySelector('option[value="gemini"]').disabled=!ModuleManager.isConnected('gemini');
 };
 $('webllmModel').value=store.get('webllmModel','Qwen2.5-0.5B-Instruct-q4f16_1-MLC');
+if(!$('webllmModel').value)$('webllmModel').value='Qwen2.5-0.5B-Instruct-q4f16_1-MLC';
+$('webllmModelCustom').value=store.get('webllmModelCustom','');
+$('webllmModelCustom').addEventListener('input',()=>store.set('webllmModelCustom',$('webllmModelCustom').value.trim()));
+$('webllmPrompt').value=store.get('webllmPrompt','1');if(!$('webllmPrompt').value)$('webllmPrompt').value='1';
+$('webllmPrompt').addEventListener('change',()=>store.set('webllmPrompt',$('webllmPrompt').value));
+// プロンプトの長さは画面の設定で切り替える(LLMモジュールの能力として公開)
+Object.defineProperty(WebLLMModule.capabilities,'promptLevel',{get:()=>+$('webllmPrompt').value,enumerable:true});
 $('webllmModel').addEventListener('change',()=>{
   store.set('webllmModel',$('webllmModel').value);
   if(ModuleManager.isConnected('webllm'))$('webllmProgress').textContent='モデル変更は一度WebLLMを解除してから再接続すると反映されます。';
+});
+$('gpuInfo').addEventListener('click',async()=>{
+  const el=$('llmDiag');
+  try{
+    if(!navigator.gpu)throw new Error('このブラウザはWebGPU非対応です');
+    const ad=await navigator.gpu.requestAdapter();if(!ad)throw new Error('GPUアダプタを取得できません');
+    const info=ad.info||(ad.requestAdapterInfo?await ad.requestAdapterInfo():{}),L=ad.limits,mb=n=>Math.round(n/1048576)+'MB';
+    el.textContent=`GPU情報\nベンダー/構成: ${info.vendor||'?'} / ${info.architecture||'?'} ${info.description||info.device||''}\nshader-f16: ${ad.features.has('shader-f16')?'対応(q4f16系が使える)':'非対応(q4f32系を選ぶ)'}\nmaxBufferSize: ${mb(L.maxBufferSize)}\nmaxStorageBufferBindingSize: ${mb(L.maxStorageBufferBindingSize)}\n※GPUメモリの総量は取得できません。落ちる場合は小さいモデルへ。`;
+    const d=el.closest('details');if(d)d.open=true;
+  }catch(e){el.textContent='GPU情報の取得に失敗: '+(e.message||e)}
 });
 $('webllmTest').addEventListener('click', async()=>{
   const b=$('webllmTest'); b.disabled=true;
@@ -426,7 +540,7 @@ $('webllmToggle').addEventListener('click',async()=>{
       $('webllmProgress').textContent='モデルを解放しました。';
     }else{
       $('webllmProgress').textContent='WebGPU確認・モデル読込を開始します…';
-      await ModuleManager.connect('webllm',{modelId:$('webllmModel').value});
+      await ModuleManager.connect('webllm',{modelId:$('webllmModelCustom').value.trim()||$('webllmModel').value});
       $('webllmProgress').textContent='モデル準備完了。会話エンジンからWebLLMを選べます。';
     }
   }catch(err){$('webllmProgress').textContent='接続失敗: '+err.message;Bus.emit('error','WebLLM: '+err.message)}
@@ -453,33 +567,32 @@ $('llmEngine').addEventListener('change',()=>{
 // 会話・記憶整理は必ずRouter経由。LLM固有のAPI形式は各モジュールに閉じ込める。
 const BrainRouter={
   get activeId(){return $('llmEngine').value},
+  supports(cap){return !!ModuleManager.get(this.activeId)?.capabilities?.[cap]},
   async generate(request){
     const id=this.activeId,mod=ModuleManager.get(id);
     if(!mod||!ModuleManager.isConnected(id))throw new Error('選択中の会話エンジンが未接続です: '+id);
-    const hasImage=(request.contents||[]).some(c=>(c.parts||[]).some(p=>p.inlineData||p.inline_data));
+    const hasImage=(request.messages||[]).some(m=>m.images&&m.images.length);
     if(hasImage&&!mod.capabilities?.image)throw new Error('選択中のLLMは画像入力に対応していません。画像を使う場合はGeminiに切り替えてください');
     return mod.generate(request);
   }
 };
-Bus.on('user:text',async text=>{
-  const selected=ModuleManager.get($('llmEngine').value);
-  if(pendingImg&&selected&&!selected.capabilities?.image){Bus.emit('error','WebLLMは画像入力に未対応です。Geminiに切り替えるか、画像なしで送信してください');return}
-  const img=pendingImg;pendingImg=null;showChip();
+Bus.on('user:input',async({text,image:img})=>{
   history.push({role:'user',parts:[{text:text+(img?' (画像を見せた)':'')}]});
   Bus.emit('brain:thinking',true);
   let engineName=BrainRouter.activeId;
   const mem=$('mem').value.trim();
   const emotionExample=EMOS.slice(1).map(e=>`"${e}":0.0`).join(',');
-  const sys=$('persona').value+BODY+(mem?`\n\n【これまでの記憶】\n${mem}`:'')+`\n\n感情は発話に合わせて、複数を混ぜて割合で表してください(例: うれしいけど少し照れる→happy 0.6, relaxed 0.3)。各感情の値は0.0〜1.0の数値です。必ずJSONオブジェクトだけを返し、前置き・コードフェンス・説明文は付けないでください。形式例: {"speech":"こんにちは","emotions":{${emotionExample}},"gesture":"none"}。gestureは次のいずれか1つ: ${GES.join(', ')}。`;
+  const level=+(ModuleManager.get(BrainRouter.activeId)?.capabilities?.promptLevel||0);   // 0=通常 1=短縮 2=極小(ローカル小型モデル向け)
+  const sys=level===2
+    ?$('persona').value.slice(0,80)+`\nJSONだけ返す。形式: {"speech":"1文","emotions":{${emotionExample}},"gesture":"none"}`
+    :level===1
+    ?$('persona').value.slice(0,200)+'\n使える動作: '+GES.join(', ')+'。'+(mem?'\n記憶: '+mem.slice(0,250):'')
+      +`\nJSONオブジェクトだけを返す(前置き・コードフェンス不要)。感情は0.0〜1.0の割合で混ぜてよい。形式: {"speech":"返事(1〜2文)","emotions":{${emotionExample}},"gesture":"none"}`
+    :$('persona').value+BODY+(mem?`\n\n【これまでの記憶】\n${mem}`:'')+`\n\n感情は発話に合わせて、複数を混ぜて割合で表してください(例: うれしいけど少し照れる→happy 0.6, relaxed 0.3)。各感情の値は0.0〜1.0の数値です。必ずJSONオブジェクトだけを返し、前置き・コードフェンス・説明文は付けないでください。形式例: {"speech":"こんにちは","emotions":{${emotionExample}},"gesture":"none"}。gestureは次のいずれか1つ: ${GES.join(', ')}。`;
   try{
-    const contents=history.slice(-24);while(contents[0]?.role==='model')contents.shift();
-    if(img){
-      const last=contents[contents.length-1],parts=[{text:last.parts[0].text}];
-      parts.push({inlineData:{mimeType:img.mime,data:img.b64}});
-      contents[contents.length-1]={role:'user',parts};
-    }
+    const messages=toMessages(history.slice(-24),img);
     engineName=BrainRouter.activeId;
-    const raw=await BrainRouter.generate({contents,system:sys,json:true});
+    const raw=await BrainRouter.generate({messages,system:sys,json:true,maxTurns:level===2?2:undefined,maxChars:level===2?120:undefined});
     const parsed=parseJsonObject(raw);setLLMDiagnostic(engineName,raw,parsed.method);
     let o=parsed.value;
     if(!o){
@@ -505,7 +618,7 @@ Bus.on('memory:consolidate',async()=>{
     const recent=history.slice(-14).map(c=>(c.role==='user'?'相手: ':'あなた: ')+speechOf(c)).join('\n');
     const prompt=`既存の記憶:\n${$('mem').value||'(なし)'}\n\n最近の会話:\n${recent}\n\n上を統合し、今後の会話で役立つ記憶を日本語の箇条書き(合計700字以内)に更新してください。相手について知ったこと、約束、話題の流れ、あなた自身の印象を残し、古くて重要でないものは削ってください。{"memory":"..."} のJSONだけを返してください。`;
     engineName=BrainRouter.activeId;
-    const raw=await BrainRouter.generate({contents:[{role:'user',parts:[{text:prompt}]}],system:'あなたは会話の記憶を整理する係です。JSONオブジェクトだけを返し、前置きやコードフェンスは付けないでください。',json:true});
+    const raw=await BrainRouter.generate({messages:[{role:'user',text:prompt}],system:'あなたは会話の記憶を整理する係です。JSONオブジェクトだけを返し、前置きやコードフェンスは付けないでください。',json:true});
     const parsed=parseJsonObject(raw);setLLMDiagnostic(engineName,raw,parsed.method);
     const m=parsed.value?.memory||'';
     if(typeof m==='string'&&m.trim()){$('mem').value=m.trim();store.set('mem',m.trim());since=0;saveHist();bubble('sys','記憶を更新しました')}
@@ -518,89 +631,126 @@ $('memClear').addEventListener('click',()=>{
   history=[];since=0;$('mem').value='';store.set('mem','');saveHist();log.innerHTML='';bubble('sys','記憶と会話を消しました');
 });
 
-// ===== モジュール3: 声(VOICEVOX) =====
+// ===== モジュール3: 声(TTS) — 型: {id,type:'tts',connect(),speak(text,hooks)} =====
 const AC=new (window.AudioContext||window.webkitAudioContext)();
 const analyser=AC.createAnalyser();analyser.fftSize=512;analyser.connect(AC.destination);
-const Voice={speaking:false,fakeUntil:0,level(){
+const Voice={speaking:false,fakeUntil:0,level(){   // 口パク用の状態(アバターが参照)
   if(!this.speaking)return 0;
   if(performance.now()<this.fakeUntil)return Math.abs(Math.sin(performance.now()/90))*.25;
   const b=new Uint8Array(analyser.fftSize);analyser.getByteTimeDomainData(b);let s=0;for(const v of b){const x=(v-128)/128;s+=x*x}return Math.sqrt(s/b.length)}};
-function webSpeak(text){   // ブラウザ内蔵の音声合成(iPhoneのSafariでも動く)
-  return new Promise((res,rej)=>{
-    if(!('speechSynthesis' in window))return rej(new Error('unsupported'));
-    const u=new SpeechSynthesisUtterance(text);u.lang='ja-JP';
-    const v=speechSynthesis.getVoices().find(v=>v.lang&&v.lang.startsWith('ja'));if(v)u.voice=v;
-    const guard=setTimeout(res,text.length*300+4000);
-    u.onend=u.onerror=()=>{clearTimeout(guard);res()};
-    speechSynthesis.cancel();speechSynthesis.speak(u);
-  });
+// ブラウザ内蔵の音声合成(iPhoneのSafariでも動く)。口は「適当に動かす」方式
+function createWebSpeechTTS(){
+  return {id:'web',type:'tts',capabilities:{lipsync:'fake'},
+    async connect(){},
+    speak(text){return new Promise((res,rej)=>{
+      if(!('speechSynthesis' in window))return rej(new Error('unsupported'));
+      const u=new SpeechSynthesisUtterance(text);u.lang='ja-JP';
+      const v=speechSynthesis.getVoices().find(v=>v.lang&&v.lang.startsWith('ja'));if(v)u.voice=v;
+      const guard=setTimeout(res,text.length*300+4000);
+      u.onend=u.onerror=()=>{clearTimeout(guard);res()};
+      speechSynthesis.cancel();speechSynthesis.speak(u);
+    })}};
 }
+// VOICEVOX(PC)。実際の音量で口を動かす。設定(URL・話者)は getConfig で外から受け取る
+function createVoicevoxTTS({getConfig,audio}){
+  return {id:'vv',type:'tts',capabilities:{lipsync:'level'},
+    async connect(){},
+    async speak(text,hooks={}){
+      const {url,speaker}=getConfig(),base=String(url||'').replace(/\/$/,''),q=encodeURIComponent(text);
+      const aq=await fetch(`${base}/audio_query?text=${q}&speaker=${speaker}`,{method:'POST'});
+      if(!aq.ok)throw new Error('audio_query '+aq.status);
+      const sy=await fetch(`${base}/synthesis?speaker=${speaker}`,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(await aq.json())});
+      if(!sy.ok)throw new Error('synthesis '+sy.status);
+      const buf=await audio.AC.decodeAudioData(await sy.arrayBuffer());await audio.AC.resume();
+      const src=audio.AC.createBufferSource();src.buffer=buf;src.connect(audio.analyser);
+      hooks.onRealLevel?.();   // ここから実音量で口を動かす
+      await new Promise(res=>{src.onended=res;src.start()});
+    }};
+}
+const SilentTTS={id:'off',type:'tts',capabilities:{lipsync:'fake'},async connect(){},async speak(){return {silent:true}}};
+ModuleManager.register(createWebSpeechTTS());
+ModuleManager.register(createVoicevoxTTS({getConfig:()=>({url:$('vvUrl').value,speaker:$('vvId').value}),audio:{AC,analyser}}));
+ModuleManager.register(SilentTTS);
 Bus.on('brain:out',async o=>{
   Voice.speaking=true;Voice.fakeUntil=Infinity;   // 既定は口を適当に動かす
-  const mode=$('voiceMode').value;
+  const id=$('voiceMode').value;
   try{
-    if(mode==='off')throw new Error('off');
-    if(mode==='web'){await webSpeak(o.speech)}
-    else{
-      const base=$('vvUrl').value.replace(/\/$/,''),sp=$('vvId').value,q=encodeURIComponent(o.speech);
-      const aq=await fetch(`${base}/audio_query?text=${q}&speaker=${sp}`,{method:'POST'});
-      if(!aq.ok)throw new Error('audio_query '+aq.status);
-      const sy=await fetch(`${base}/synthesis?speaker=${sp}`,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(await aq.json())});
-      if(!sy.ok)throw new Error('synthesis '+sy.status);
-      const buf=await AC.decodeAudioData(await sy.arrayBuffer());await AC.resume();
-      const src=AC.createBufferSource();src.buffer=buf;src.connect(analyser);
-      Voice.fakeUntil=0;   // 実音量で口を動かす
-      await new Promise(res=>{src.onended=res;src.start()});
-    }
+    const mod=ModuleManager.get(id);if(!mod)throw new Error('未登録の声モジュール: '+id);
+    if(!ModuleManager.isConnected(id))await ModuleManager.connect(id);
+    const r=await mod.speak(o.speech,{onRealLevel:()=>{Voice.fakeUntil=0}});
+    if(r?.silent){Voice.fakeUntil=performance.now()+o.speech.length*130;await new Promise(r=>setTimeout(r,o.speech.length*130))}
   }catch(err){
-    if(err.message!=='off'){
-      Bus.emit('error',mode==='vv'?'VOICEVOXに接続できません(エンジン起動とCORS設定を確認)。声なしで続けます':'音声を再生できませんでした。声なしで続けます');
-      Voice.fakeUntil=performance.now()+o.speech.length*130;
-    }else Voice.fakeUntil=performance.now()+o.speech.length*130;
+    Bus.emit('error',id==='vv'?'VOICEVOXに接続できません(エンジン起動とCORS設定を確認)。声なしで続けます':'音声を再生できませんでした。声なしで続けます');
+    Voice.fakeUntil=performance.now()+o.speech.length*130;
     await new Promise(r=>setTimeout(r,o.speech.length*130));
   }
   Voice.speaking=false;Voice.fakeUntil=0;
 });
 $('in').addEventListener('focus',()=>AC.resume());
-// ===== モジュール: 画像添付 / ローカル音声認識(Whisper WASM) =====
-function showChip(n){const c=$('chip');if(pendingImg){c.hidden=false;c.textContent='📷 '+(n||'画像')+' を添付中(タップで外す)'}else c.hidden=true}
-$('chip').addEventListener('click',()=>{pendingImg=null;showChip()});
-$('att').addEventListener('click',()=>$('imgFile').click());
-$('imgFile').addEventListener('change',async e=>{
-  const f=e.target.files[0];e.target.value='';if(!f)return;
-  try{
-    const bm=await createImageBitmap(f),sc=Math.min(1,1280/Math.max(bm.width,bm.height)),cv=document.createElement('canvas');
-    cv.width=Math.max(1,Math.round(bm.width*sc));cv.height=Math.max(1,Math.round(bm.height*sc));
-    cv.getContext('2d').drawImage(bm,0,0,cv.width,cv.height);bm.close?.();
-    pendingImg={mime:'image/jpeg',b64:cv.toDataURL('image/jpeg',.85).split(',')[1]};showChip(f.name);
-  }catch(err){Bus.emit('error','画像を読めませんでした: '+(err.message||err))}
-});
+// ===== 画像添付: 添付状態はこのモジュールの中だけで持つ(外へは Attach.has()/take() だけ) =====
+const Attach=(()=>{
+  let img=null;
+  const chip=()=>{const c=$('chip');if(img){c.hidden=false;c.textContent='📷 '+img.name+' を添付中(タップで外す)'}else c.hidden=true};
+  $('chip').addEventListener('click',()=>{img=null;chip()});
+  $('att').addEventListener('click',()=>$('imgFile').click());
+  $('imgFile').addEventListener('change',async e=>{
+    const f=e.target.files[0];e.target.value='';if(!f)return;
+    try{
+      const bm=await createImageBitmap(f),sc=Math.min(1,1280/Math.max(bm.width,bm.height)),cv=document.createElement('canvas');
+      cv.width=Math.max(1,Math.round(bm.width*sc));cv.height=Math.max(1,Math.round(bm.height*sc));
+      cv.getContext('2d').drawImage(bm,0,0,cv.width,cv.height);bm.close?.();
+      img={mime:'image/jpeg',b64:cv.toDataURL('image/jpeg',.85).split(',')[1],name:f.name};chip();
+    }catch(err){Bus.emit('error','画像を読めませんでした: '+(err.message||err))}
+  });
+  return {has:()=>!!img,take(){const v=img;img=null;chip();return v}};
+})();
 
-// Whisperモデルは初回に取得し、Transformers.jsのブラウザキャッシュを利用する。
-const LocalASR={pipe:null,loading:null,model:'onnx-community/whisper-tiny'};
-async function getASR(){
-  if(LocalASR.pipe)return LocalASR.pipe;
-  if(LocalASR.loading)return LocalASR.loading;
-  LocalASR.loading=(async()=>{
-    bubble('sys','音声認識モデルを準備中… 初回はモデルをダウンロードします');
-    const {pipeline,env}=await import('https://cdn.jsdelivr.net/npm/@huggingface/transformers@3.7.2');
-    env.allowLocalModels=false;env.useBrowserCache=true;
-    if(env.backends?.onnx?.wasm){env.backends.onnx.wasm.numThreads=1;env.backends.onnx.wasm.proxy=false}
-    LocalASR.pipe=await pipeline('automatic-speech-recognition',LocalASR.model,{device:'wasm',dtype:'q8'});
-    return LocalASR.pipe;
-  })().catch(e=>{LocalASR.loading=null;throw e});
-  return LocalASR.loading;
+// ===== 音声認識(ASR) — 型: {id,type:'asr',connect(),transcribe(blob)→文字列,disconnect()} =====
+// Whisper(WASM)。モデルは初回接続時に取得し、Transformers.jsのブラウザキャッシュを使う。
+function createWhisperASR({onStatus=()=>{},model='onnx-community/whisper-tiny'}={}){
+  let pipe=null,loading=null;
+  const load=()=>{
+    if(pipe)return Promise.resolve(pipe);
+    if(loading)return loading;
+    loading=(async()=>{
+      onStatus('音声認識モデルを準備中… 初回はモデルをダウンロードします');
+      const {pipeline,env}=await import('https://cdn.jsdelivr.net/npm/@huggingface/transformers@3.7.2');
+      env.allowLocalModels=false;env.useBrowserCache=true;
+      if(env.backends?.onnx?.wasm){env.backends.onnx.wasm.numThreads=1;env.backends.onnx.wasm.proxy=false}
+      pipe=await pipeline('automatic-speech-recognition',model,{device:'wasm',dtype:'q8'});
+      return pipe;
+    })().catch(e=>{loading=null;throw e});
+    return loading;
+  };
+  async function toFloat32(blob){   // 録音(webm/mp4) → 16kHz モノラルの波形
+    const ctx=new (window.AudioContext||window.webkitAudioContext)();
+    try{
+      const decoded=await ctx.decodeAudioData(await blob.arrayBuffer()),sr=16000;
+      const off=new OfflineAudioContext(1,Math.max(1,Math.ceil(decoded.duration*sr)),sr),src=off.createBufferSource();
+      src.buffer=decoded;src.connect(off.destination);src.start();
+      return (await off.startRendering()).getChannelData(0).slice();
+    }finally{ctx.close().catch(()=>{})}
+  }
+  return {id:'whisper',type:'asr',capabilities:{local:true,language:'ja'},
+    async connect(){await load()},
+    async transcribe(blob){
+      const asr=await load(),r=await asr(await toFloat32(blob),{language:'japanese',task:'transcribe',chunk_length_s:20,stride_length_s:4});
+      return String(r?.text||'').trim();
+    },
+    async disconnect(){try{await pipe?.dispose?.()}catch{}pipe=null;loading=null}};
 }
-async function audioForWhisper(blob){
-  const ctx=new (window.AudioContext||window.webkitAudioContext)();
-  try{
-    const decoded=await ctx.decodeAudioData(await blob.arrayBuffer()),sr=16000;
-    const frames=Math.max(1,Math.ceil(decoded.duration*sr));
-    const off=new OfflineAudioContext(1,frames,sr),src=off.createBufferSource();
-    src.buffer=decoded;src.connect(off.destination);src.start();
-    return (await off.startRendering()).getChannelData(0).slice();
-  }finally{ctx.close().catch(()=>{})}
-}
+ModuleManager.register(createWhisperASR({onStatus:t=>bubble('sys',t)}));
+// 認識は必ずRouter経由。別の認識方式を足すときは、モジュールを登録して id を切り替えるだけ。
+const ASRRouter={
+  id:'whisper',
+  async transcribe(blob){
+    const mod=ModuleManager.get(this.id);if(!mod)throw new Error('音声認識モジュールが未登録です: '+this.id);
+    if(!ModuleManager.isConnected(this.id))await ModuleManager.connect(this.id);
+    return mod.transcribe(blob);
+  }
+};
+
+// ===== マイク(録音UI): 録音して ASRRouter に渡し、結果を user:input で流すだけ =====
 let micRec=null;
 async function micToggle(){
   if(micRec){micRec.stop();return}
@@ -639,13 +789,10 @@ async function micToggle(){
     if(!chunks.length){bubble('sys','録音データが空でした');return}
     $('mic').disabled=true;const status=bubble('sys','音声を解析中…');
     try{
-      const audio=await audioForWhisper(new Blob(chunks,{type:rec.mimeType}));
-      const asr=await getASR();
-      const result=await asr(audio,{language:'japanese',task:'transcribe',chunk_length_s:20,stride_length_s:4});
-      const transcript=String(result?.text||'').trim();status.remove();
-      if(!transcript){bubble('sys','聞き取れませんでした');return}
-      Bus.emit('user:text',transcript);
-    }catch(err){status.remove();Bus.emit('error','ローカル音声認識に失敗しました: '+(err.message||err)+'。通信環境・メモリを確認してください。')}
+      const text=await ASRRouter.transcribe(new Blob(chunks,{type:rec.mimeType}));status.remove();
+      if(!text){bubble('sys','聞き取れませんでした');return}
+      Bus.emit('user:input',{text,source:'voice'});
+    }catch(err){status.remove();Bus.emit('error','音声認識に失敗しました: '+(err.message||err)+'。通信環境・メモリを確認してください。')}
     finally{$('mic').disabled=false}
   };
   rec.start(250);
@@ -1422,7 +1569,9 @@ renderer.setAnimationLoop(()=>{
 addEventListener('error',e=>Bus.emit('error','実行エラー: '+(e.message||e)));
 addEventListener('unhandledrejection',e=>Bus.emit('error','実行エラー: '+(e.reason?.message||e.reason)));
 bubble('sys','APIキーとモデルを設定して話しかけてみてください');
-restoreLastModel();
+$('autoRestore').checked=store.get('autoRestore','1')!=='0';
+$('autoRestore').addEventListener('change',()=>store.set('autoRestore',$('autoRestore').checked?'1':'0'));
+if($('autoRestore').checked)restoreLastModel();
 </script>
 </body>
 </html>
