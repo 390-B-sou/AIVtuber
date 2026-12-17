@@ -71,6 +71,7 @@ details #mem{height:130px}
     <label>ローカルモデル</label>
     <select id="webllmModel"><option value="Qwen2.5-0.5B-Instruct-q4f16_1-MLC">Qwen2.5 0.5B Instruct（軽量・初期モデル）</option></select>
     <div id="webllmProgress" style="font-size:12px;color:var(--dim);min-height:1.4em">WebLLMは接続時にモデルをダウンロードします。</div>
+    <button type="button" id="webllmTest" disabled>WebLLM単独テスト（短文）</button>
     <label>Gemini APIキー</label><input type="password" id="key"><label style="display:flex;gap:6px;align-items:center"><input type="checkbox" id="saveKey" style="width:auto">APIキーをこのブラウザに保存する</label>
     <label>モデル名</label><input type="text" id="model" value="gemini-3.5-flash-lite">
     <label>キャラ設定</label>
@@ -184,6 +185,20 @@ function createWebLLMModule({ onProgress = () => {} } = {}) {
         return result.choices?.[0]?.message?.content || '';
       });
       // 失敗しても次の要求がキュー詰まりしないよう、内部キューは必ず解決状態へ戻す。
+      generationQueue = run.then(() => undefined, () => undefined);
+      return run;
+    },
+
+    async testGeneration() {
+      const run = generationQueue.then(async () => {
+        if (shuttingDown || !connected || !engine) throw new Error('WebLLM未接続');
+        // AIVtuberの履歴・system prompt・JSON指示を通さず、WebLLMに短い単独入力だけを送る。
+        const result = await engine.chat.completions.create({
+          messages: [{ role: 'user', content: 'こんにちは。短く挨拶してください。' }],
+          temperature: 0.1, max_tokens: 48, stream: false,
+        });
+        return result.choices?.[0]?.message?.content || '(空の応答)';
+      });
       generationQueue = run.then(() => undefined, () => undefined);
       return run;
     },
@@ -378,6 +393,7 @@ ModuleManager.register(WebLLMModule);
 const updateWebLLMUI=()=>{
   const on=ModuleManager.isConnected('webllm');
   $('webllmStatus').textContent='WebLLM: '+(on?'接続中':'未接続');
+  $('webllmTest').disabled=!on;
   $('webllmToggle').textContent=on?'モデルを解放':'接続・モデル読込';
   $('llmEngine').querySelector('option[value="webllm"]').disabled=!on;
   $('llmEngine').querySelector('option[value="gemini"]').disabled=!ModuleManager.isConnected('gemini');
@@ -387,6 +403,20 @@ $('webllmModel').addEventListener('change',()=>{
   store.set('webllmModel',$('webllmModel').value);
   if(ModuleManager.isConnected('webllm'))$('webllmProgress').textContent='モデル変更は一度WebLLMを解除してから再接続すると反映されます。';
 });
+$('webllmTest').addEventListener('click', async()=>{
+  const b=$('webllmTest'); b.disabled=true;
+  $('webllmProgress').textContent='短い単独プロンプトで生成テスト中…';
+  try {
+    const result=await WebLLMModule.testGeneration();
+    $('webllmProgress').textContent='単独テスト成功: '+result;
+    $('llmDiag').textContent=`テスト: WebLLM単独生成\n結果: 成功\n応答: ${result}`;
+  } catch(err) {
+    const stack=String(err?.stack||err?.message||err).slice(0,1800);
+    $('webllmProgress').textContent='単独テスト失敗: '+String(err?.message||err);
+    $('llmDiag').textContent=`テスト: WebLLM単独生成\n結果: 失敗\nエラー: ${stack}`;
+  } finally { b.disabled=!ModuleManager.isConnected('webllm'); }
+});
+
 $('webllmToggle').addEventListener('click',async()=>{
   const b=$('webllmToggle');b.disabled=true;
   try{
