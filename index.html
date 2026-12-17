@@ -1,0 +1,1398 @@
+<!doctype html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, viewport-fit=cover">
+<title>AIVtuber 会話テスト</title>
+<style>
+:root{--bg:#1c2030;--panel:#262b3f;--line:#394060;--ink:#e9e7f2;--dim:#9aa0bd;--me:#3b4468;--ai:#2f5a63;--acc:#7fd1c4}
+*{box-sizing:border-box}
+html,body{height:100%;margin:0}
+body{position:fixed;top:0;left:0;width:100%;height:var(--vh,100dvh)}
+body{background:var(--bg);color:var(--ink);font:15px/1.6 "Hiragino Sans","Yu Gothic UI","Meiryo",sans-serif;display:grid;grid-template-columns:minmax(0,1fr) 380px;overflow:hidden;grid-template-rows:minmax(0,1fr)}
+#stage{position:relative;min-width:0}
+#stage canvas{display:block;width:100%;height:100%}
+#tools{position:absolute;left:8px;bottom:8px;display:flex;gap:6px;flex-wrap:wrap;z-index:2}
+#tools button{padding:4px 9px;font-size:13px;background:var(--panel);color:var(--ink);border:1px solid var(--line)}
+#dbg{position:absolute;left:8px;top:8px;color:var(--dim);font-size:12px;pointer-events:none;z-index:2}
+#hint{position:absolute;inset:0;display:flex;align-items:center;justify-content:center;color:var(--dim);text-align:center;pointer-events:none;padding:2em}
+#side{height:100%;overflow:hidden;background:var(--panel);border-left:1px solid var(--line);display:flex;flex-direction:column;min-height:0}
+#log{flex:1 1 0;min-height:0;overflow-y:auto;padding:14px;display:flex;flex-direction:column;gap:10px}
+.m{flex:none;max-width:88%;padding:8px 12px;border-radius:12px;white-space:pre-wrap;word-break:break-word}
+.m.me{align-self:flex-end;background:var(--me)}
+.m.ai{align-self:flex-start;background:var(--ai)}
+.m.sys{align-self:center;color:var(--dim);font-size:13px;background:none}
+.m small{display:block;color:var(--dim);font-size:12px;margin-top:2px}
+#form{display:flex;gap:8px;padding:10px 14px;border-top:1px solid var(--line)}
+#in{flex:1;background:var(--bg);color:var(--ink);border:1px solid var(--line);border-radius:8px;padding:8px 10px;font:inherit;font-size:16px}
+button{background:var(--acc);color:#12261f;border:0;border-radius:8px;padding:8px 14px;font:inherit;font-weight:600;cursor:pointer}
+button:disabled{opacity:.5;cursor:default}
+#form button.ic{padding:8px 10px;background:var(--bg);color:var(--ink);border:1px solid var(--line)}
+#mic.rec{background:#c0475a;color:#fff;animation:pulse 1s infinite}
+@keyframes pulse{50%{opacity:.6}}
+#chip{padding:4px 14px;font-size:13px;color:var(--acc);cursor:pointer;border-top:1px solid var(--line)}
+:focus-visible{outline:2px solid var(--acc);outline-offset:2px}
+details{flex:none;border-top:1px solid var(--line);padding:8px 14px;max-height:40vh;overflow-y:auto}
+summary{cursor:pointer;color:var(--dim)}
+label{display:block;margin:8px 0 2px;color:var(--dim);font-size:13px}
+details select,details input[type=text],details input[type=password],details input[type=number],details textarea{width:100%;background:var(--bg);color:var(--ink);border:1px solid var(--line);border-radius:6px;padding:5px 8px;font:inherit;font-size:16px}
+details textarea{height:90px;resize:vertical}
+details #mem{height:130px}
+.row{display:flex;gap:8px;align-items:center}
+@media(max-width:800px){body{grid-template-columns:1fr;grid-template-rows:calc(var(--vh,100dvh)*.38) minmax(0,1fr)}}
+</style>
+<script type="importmap">
+{"imports":{
+"three":"https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.module.js",
+"three/addons/":"https://cdn.jsdelivr.net/npm/three@0.160.0/examples/jsm/",
+"fflate":"https://cdn.jsdelivr.net/npm/fflate@0.8.2/esm/browser.js",
+"@pixiv/three-vrm":"https://cdn.jsdelivr.net/npm/@pixiv/three-vrm@3.0.0/lib/three-vrm.module.min.js"}}
+</script>
+</head>
+<body>
+<div id="bootDiag" style="display:none;position:fixed;z-index:99999;left:8px;right:8px;top:8px;background:#7b2635;color:white;padding:10px;border-radius:8px;white-space:pre-wrap;font-size:13px"></div>
+<script>
+(()=>{const show=m=>{const e=document.getElementById("bootDiag");if(e){e.style.display="block";e.textContent="起動エラー: "+m}};window.addEventListener("error",e=>show(e.message||e.error||"スクリプトの読み込みに失敗しました"));window.addEventListener("unhandledrejection",e=>show(e.reason?.message||e.reason||"非同期処理に失敗しました"));})();
+</script>
+<div id="stage"><div id="dbg"></div><div id="tools"></div><div id="hint">VRMファイルを読み込むとここに表示されます<br>(「設定」から選択。VRM・GLB・PMX・FBX・OBJ・ZIPに対応。ボーンは自動でVRM化します)<br><span id="st"></span></div></div>
+<div id="side">
+  <div id="log"></div>
+  <div id="chip" hidden></div>
+  <form id="form"><button type="button" class="ic" id="mic" title="音声入力(話し終わると自動で送信)">🎤</button><button type="button" class="ic" id="att" title="画像を見せる">📎</button><input id="in" autocomplete="off" placeholder="話しかける"><button id="send">送信</button></form>
+  <input type="file" id="imgFile" accept="image/*" hidden>
+  <details>
+    <summary>設定</summary>
+    <label>モデル(VRM / GLB / PMX / FBX / OBJ / ZIP。テクスチャ別ファイルは一緒に複数選択)</label><input type="file" id="vrmFile" multiple>
+    <label>AIモジュール</label>
+    <div class="row"><span id="geminiStatus">Gemini: JavaScript起動待ち</span><button type="button" id="geminiToggle">解除</button></div>
+    <label>会話エンジン（接続済みのものを選択）</label>
+    <select id="llmEngine"><option value="gemini">Gemini（オンライン）</option><option value="webllm">WebLLM（ローカル）</option></select>
+    <div class="row"><span id="webllmStatus">WebLLM: 未接続</span><button type="button" id="webllmToggle">接続・モデル読込</button></div>
+    <label>ローカルモデル</label>
+    <select id="webllmModel"><option value="Qwen2.5-0.5B-Instruct-q4f16_1-MLC">Qwen2.5 0.5B Instruct（軽量・初期モデル）</option></select>
+    <div id="webllmProgress" style="font-size:12px;color:var(--dim);min-height:1.4em">WebLLMは接続時にモデルをダウンロードします。</div>
+    <label>Gemini APIキー</label><input type="password" id="key"><label style="display:flex;gap:6px;align-items:center"><input type="checkbox" id="saveKey" style="width:auto">APIキーをこのブラウザに保存する</label>
+    <label>モデル名</label><input type="text" id="model" value="gemini-3.5-flash-lite">
+    <label>キャラ設定</label>
+    <textarea id="persona">あなたは好奇心旺盛で少しおっちょこちょいなAIVtuberです。これから現実世界とつながっていく途中です。返事は1〜2文で短く、親しみやすい口調で話します。</textarea>
+    <label>記憶(自動で更新。直接編集もできます)</label>
+    <textarea id="mem" placeholder="会話6回ごとに自動で整理されます"></textarea>
+    <div class="row"><button type="button" id="memNow">今すぐ整理</button><button type="button" id="memClear">記憶と会話を消す</button></div>
+    <label>声の方式</label><select id="voiceMode"><option value="web">ブラウザ音声(iPhone可)</option><option value="vv">VOICEVOX(PC)</option><option value="off">声なし</option></select>
+    <label>VOICEVOX URL</label><input type="text" id="vvUrl" value="http://127.0.0.1:50021">
+    <label>話者ID</label><input type="number" id="vvId" value="3">
+    <label>バックアップ(記憶・会話・設定・ボーン割り当てを一括で)</label>
+    <div class="row"><button type="button" id="bkOut">書き出す</button><button type="button" id="bkIn">読み込む</button></div>
+    <label style="display:flex;gap:6px;align-items:center"><input type="checkbox" id="bkKey" style="width:auto">APIキーも含める(ファイルの扱いに注意)</label>
+    <input type="file" id="bkFile" accept=".json,application/json" hidden>
+    <details><summary>LLM応答診断</summary><pre id="llmDiag" style="white-space:pre-wrap;word-break:break-word;color:var(--dim);font-size:12px">まだ診断データはありません</pre></details>
+  </details>
+</div>
+
+<script type="module">
+import * as THREE from 'three';
+import {GLTFLoader} from 'three/addons/loaders/GLTFLoader.js';
+import {MMDLoader} from 'three/addons/loaders/MMDLoader.js';
+import {FBXLoader} from 'three/addons/loaders/FBXLoader.js';
+import {OBJLoader} from 'three/addons/loaders/OBJLoader.js';
+import {MTLLoader} from 'three/addons/loaders/MTLLoader.js';
+import {VRM,VRMHumanoid,VRMExpression,VRMExpressionManager,VRMExpressionMorphTargetBind,VRMLoaderPlugin,VRMUtils,VRMSpringBoneManager,VRMSpringBoneJoint,VRMSpringBoneCollider,VRMSpringBoneColliderShapeCapsule} from '@pixiv/three-vrm';
+import {unzipSync} from 'fflate';
+document.getElementById('geminiStatus').textContent='Gemini: JavaScript起動中';
+// WebLLM adapter is embedded in this HTML so preview hosts do not need a sibling JS file.
+// AIVtuber WebLLM module
+// LLM adapter contract: connect(config), generate(request), disconnect(), capabilities.
+// WebLLM itself is imported lazily so it is not downloaded until the module is connected.
+function createWebLLMModule({ onProgress = () => {} } = {}) {
+  let engine = null;
+  let connected = false;
+  let loading = null;
+  let activeModelId = null;
+  // WebLLMは同一エンジンへの同時generateを直列化し、実行中のunloadを防ぐ。
+  let generationQueue = Promise.resolve();
+  let shuttingDown = false;
+  const module = {
+    id: 'webllm',
+    type: 'llm',
+    capabilities: { text: true, image: false, json: true },
+    getStatus() { return connected ? 'connected' : loading ? 'connecting' : 'disconnected'; },
+
+    async connect(config = {}) {
+      if (connected && engine) return;
+      if (loading) return loading;
+      const modelId = config.modelId || 'Qwen2.5-0.5B-Instruct-q4f16_1-MLC';
+      shuttingDown = false;
+      loading = (async () => {
+        if (!globalThis.isSecureContext) {
+          throw new Error('WebGPUにはHTTPSなどのセキュアコンテキストが必要です。GitHub Pages等のHTTPS上で開いてください');
+        }
+        if (!navigator.gpu) {
+          throw new Error('このブラウザではWebGPUを利用できません。Safari/iOSの対応状況とOS更新を確認してください');
+        }
+        onProgress({ progress: 0, text: 'WebLLMライブラリを読み込んでいます…' });
+        // 既知のshapeCache破棄不具合を避けるため0.2.82に固定。0.2.83以降でObject has already been disposedの報告あり。
+        const webllm = await import('https://esm.run/@mlc-ai/web-llm@0.2.82');
+        onProgress({ progress: 0, text: 'モデルデータを確認・ダウンロードしています（初回は時間がかかります）' });
+        const created = await webllm.CreateMLCEngine(modelId, {
+          initProgressCallback: report => onProgress(report),
+        });
+        engine = created;
+        activeModelId = modelId;
+        connected = true;
+        onProgress({ progress: 1, text: 'モデル準備完了' });
+      })();
+      try {
+        await loading;
+      } catch (error) {
+        engine = null;
+        connected = false;
+        activeModelId = null;
+        throw error;
+      } finally {
+        loading = null;
+      }
+    },
+
+    async generate(request = {}) {
+      // 呼び出しをキューに積む。同一エンジンへの会話と記憶整理の同時実行を防止。
+      const run = generationQueue.then(async () => {
+        if (shuttingDown || !connected || !engine) throw new Error('WebLLMが接続されていません（解放中または未接続）');
+        const currentEngine = engine;
+        const messages = [];
+        if (request.system) messages.push({ role: 'system', content: String(request.system) });
+        for (const item of (request.contents || [])) {
+          const role = item.role === 'model' || item.role === 'assistant' ? 'assistant' : 'user';
+          const parts = item.parts || [];
+          const text = [];
+          for (const part of parts) {
+            if (part.inlineData || part.inline_data) {
+              throw new Error('WebLLMは画像入力に対応していません。Geminiを選択してください');
+            }
+            if (typeof part.text === 'string') text.push(part.text);
+          }
+          if (text.length) messages.push({ role, content: text.join('\n') });
+        }
+        if (!messages.length) messages.push({ role: 'user', content: 'こんにちは' });
+        const options = {
+          messages,
+          temperature: request.json === false ? 0.7 : 0.2,
+          max_tokens: 512,
+          stream: false,
+        };
+        // json_object grammar matcher は環境によって初期化エラーになるため指定しない。
+        const result = await currentEngine.chat.completions.create(options);
+        return result.choices?.[0]?.message?.content || '';
+      });
+      // 失敗しても次の要求がキュー詰まりしないよう、内部キューは必ず解決状態へ戻す。
+      generationQueue = run.then(() => undefined, () => undefined);
+      return run;
+    },
+
+    async disconnect() {
+      // 新しい生成を止め、進行中・待機中の生成が終わってからGPU資源を解放する。
+      shuttingDown = true;
+      await generationQueue;
+      connected = false;
+      const old = engine;
+      engine = null;
+      activeModelId = null;
+      if (old && typeof old.unload === 'function') await old.unload();
+    },
+  };
+  return module;
+}
+
+
+const $=id=>document.getElementById(id);
+// 設定・記憶の保存。埋め込みプレビュー等でIndexedDBが拒否されても起動を止めない。
+const idb=()=>new Promise((res,rej)=>{
+  if(!('indexedDB' in window)){rej(new Error('IndexedDBが利用できません'));return}
+  let r;try{r=indexedDB.open('aivt',1)}catch(e){rej(e);return}
+  r.onupgradeneeded=()=>{if(!r.result.objectStoreNames.contains('m'))r.result.createObjectStore('m')};
+  r.onsuccess=()=>res(r.result);r.onerror=()=>rej(r.error||new Error('IndexedDBを開けません'));r.onblocked=()=>rej(new Error('IndexedDBが別タブでブロックされています'));
+});
+let stateDB=null,storageWarning='';
+try{stateDB=await idb()}catch(e){storageWarning='IndexedDBを利用できません: '+(e.message||e);console.warn(storageWarning)}
+let persistentState={};
+if(stateDB){try{persistentState=await new Promise((res,rej)=>{const q=stateDB.transaction('m').objectStore('m').get('appState');q.onsuccess=()=>res(q.result||{});q.onerror=()=>rej(q.error)})}catch(e){console.warn('設定DBの読み込みに失敗',e)}}
+const persistState=()=>{if(!stateDB)return;try{const tx=stateDB.transaction('m','readwrite');tx.objectStore('m').put({...persistentState},'appState')}catch(e){console.warn('設定DBの保存に失敗',e)}};
+const store={get(k,d){const key='aivt_'+k;if(Object.prototype.hasOwnProperty.call(persistentState,key))return persistentState[key];try{return localStorage.getItem(key)??d}catch{return d}},set(k,v){const key='aivt_'+k; persistentState[key]=String(v);try{localStorage.setItem(key,String(v))}catch(err){console.warn('localStorageを使用できません。IndexedDBへ保存します:',k,err)}persistState();return true},remove(k){const key='aivt_'+k;delete persistentState[key];try{localStorage.removeItem(key)}catch{}persistState()}};
+// APIキー以外の設定は常時保存。APIキーだけはユーザーが明示的にONにした場合に限る。
+const SAVE_IDS=['model','persona','vvUrl','vvId','mem','llmEngine','webllmModel'];let noFlush=false;
+for(const id of SAVE_IDS){const e=$(id);e.value=store.get(id,e.value);const sv=()=>{if(!noFlush)store.set(id,e.value)};e.addEventListener('change',sv);e.addEventListener('input',sv)}
+const savedKeyPref=store.get('saveKey',null);
+// 旧版はAPIキーを常時保存していたため、既存キーがある場合だけ設定ONへ移行する。
+$('saveKey').checked=savedKeyPref===null?!!store.get('key',''):savedKeyPref==='1';
+if(savedKeyPref===null)store.set('saveKey',$('saveKey').checked?'1':'0');
+$('key').value=$('saveKey').checked?store.get('key',''):'';
+if(!$('saveKey').checked)store.remove('key');
+const saveApiKey=()=>{if(noFlush)return;if($('saveKey').checked){store.set('key',$('key').value);store.set('saveKey','1')}else{store.remove('key');store.set('saveKey','0')}};
+$('saveKey').addEventListener('change',()=>{saveApiKey();if(!$('saveKey').checked)bubble?.('sys','APIキーのブラウザ保存を停止しました')});
+$('key').addEventListener('input',saveApiKey);$('key').addEventListener('change',saveApiKey);
+const flushAll=()=>{if(noFlush)return;for(const id of SAVE_IDS)store.set(id,$(id).value);store.set('voiceMode',$('voiceMode').value);saveApiKey()};
+addEventListener('pagehide',flushAll);document.addEventListener('visibilitychange',()=>{if(document.visibilityState==='hidden')flushAll()});
+if(!$('key').value)document.querySelector('details').open=true;
+$('voiceMode').value=store.get('voiceMode','web');$('voiceMode').addEventListener('change',e=>store.set('voiceMode',e.target.value));
+
+// ===== イベントバス: モジュールはここに繋ぐだけ =====
+const vv=window.visualViewport;
+function fitVh(){document.documentElement.style.setProperty('--vh',(vv?vv.height:innerHeight)+'px');scrollTo(0,0)}
+if(vv){vv.addEventListener('resize',fitVh);vv.addEventListener('scroll',fitVh)}addEventListener('resize',fitVh);fitVh();
+let pendingImg=null,lastMe=null;
+// イベントバス：on() は解除関数を返す。既存の Bus.on(...) 呼び出しはそのまま動く。
+const Bus={
+  h:{},
+  on(e,f){(this.h[e]??=[]).push(f);let active=true;return ()=>{if(!active)return;active=false;this.off(e,f)}},
+  off(e,f){const a=this.h[e];if(!a)return;const i=a.indexOf(f);if(i>=0)a.splice(i,1);if(!a.length)delete this.h[e]},
+  emit(e,d){(this.h[e]||[]).slice().forEach(f=>f(d))}
+};
+
+// モジュール管理：機能モジュールの登録・接続・解除・状態を一元管理する。
+const ModuleManager=(()=>{
+  const modules=new Map(),states=new Map(),cleanups=new Map();
+  const notify=id=>Bus.emit('module:status',{id,status:states.get(id)||'registered'});
+  return {
+    register(mod){
+      if(!mod||!mod.id||modules.has(mod.id))throw new Error('モジュールIDが不正、または重複しています: '+(mod?.id||'(なし)'));
+      modules.set(mod.id,mod);states.set(mod.id,'registered');notify(mod.id);return mod;
+    },
+    get(id){return modules.get(id)||null},
+    isConnected(id){return states.get(id)==='connected'},
+    async connect(id,config={}){
+      const mod=modules.get(id);if(!mod)throw new Error('未登録のモジュールです: '+id);
+      if(states.get(id)==='connected')return mod;
+      if(states.get(id)==='connecting')throw new Error('接続処理中です: '+id);
+      states.set(id,'connecting');notify(id);
+      try{
+        const cleanup=await mod.connect?.(config);
+        if(typeof cleanup==='function')cleanups.set(id,cleanup);
+        states.set(id,'connected');notify(id);return mod;
+      }catch(err){states.set(id,'error');notify(id);throw err}
+    },
+    async disconnect(id){
+      const mod=modules.get(id);if(!mod)throw new Error('未登録のモジュールです: '+id);
+      if(states.get(id)!=='connected')return;
+      states.set(id,'disconnecting');notify(id);
+      try{
+        const cleanup=cleanups.get(id);cleanups.delete(id);if(cleanup)await cleanup();
+        await mod.disconnect?.();states.set(id,'registered');notify(id);
+      }catch(err){states.set(id,'error');notify(id);throw err}
+    },
+    list(){return [...modules.values()].map(mod=>({id:mod.id,type:mod.type||'unknown',status:states.get(mod.id)||'registered',capabilities:mod.capabilities||{}}))}
+  };
+})();
+
+// ===== モジュール1: チャットUI =====
+const log=$('log');
+function bubble(cls,text,meta){const d=document.createElement('div');d.className='m '+cls;d.textContent=text;if(meta){const s=document.createElement('small');s.textContent=meta;d.appendChild(s)}log.appendChild(d);log.scrollTop=log.scrollHeight;return d}
+$('form').addEventListener('submit',e=>{e.preventDefault();let t=$('in').value.trim();if(!t&&!pendingImg)return;if(!t)t='これを見て';try{speechSynthesis.speak(new SpeechSynthesisUtterance(''))}catch{}try{AC.resume()}catch{}$('in').value='';Bus.emit('user:text',t)});
+Bus.on('user:text',t=>{lastMe=bubble('me',(pendingImg?'📷 ':'')+t)});
+Bus.on('brain:thinking',on=>{$('send').disabled=on;$('mic').disabled=on});
+Bus.on('brain:out',o=>bubble('ai',o.speech,`感情: ${Object.entries(o.emotions).filter(e=>e[1]>=.05).sort((a,b)=>b[1]-a[1]).map(e=>e[0]+' '+e[1].toFixed(1)).join(' ')||'neutral'} / 動作: ${o.gesture}`));
+Bus.on('error',m=>bubble('sys',m));
+
+// ===== モジュール2: 脳(Gemini) + 記憶 =====
+const EMOS=['neutral','happy','angry','sad','surprised','relaxed'],GES=['none','nod','shake','tilt','wave','bow','think','turn'];
+// LLMの前置き文・コードフェンス・末尾説明が混ざっても、最初の完全なJSONオブジェクトを抽出する。
+function parseJsonObject(raw){
+  const source=String(raw??'').trim();
+  try{const v=JSON.parse(source);if(v&&typeof v==='object'&&!Array.isArray(v))return {value:v,method:'direct'}}catch{}
+  for(let start=source.indexOf('{');start>=0;start=source.indexOf('{',start+1)){
+    let depth=0,inString=false,escaped=false;
+    for(let i=start;i<source.length;i++){
+      const ch=source[i];
+      if(inString){if(escaped)escaped=false;else if(ch==='\\')escaped=true;else if(ch==='"')inString=false;continue}
+      if(ch==='"'){inString=true;continue}
+      if(ch==='{')depth++;
+      else if(ch==='}'){
+        depth--;
+        if(depth===0){
+          try{const v=JSON.parse(source.slice(start,i+1));if(v&&typeof v==='object'&&!Array.isArray(v))return {value:v,method:start===0?'trimmed':'recovered-prefix'}}catch{}
+          break;
+        }
+      }
+    }
+  }
+  return {value:null,method:'failed'};
+}
+function setLLMDiagnostic(engine,raw,method){
+  const el=$('llmDiag');if(!el)return;
+  const s=String(raw??'');
+  el.textContent=`エンジン: ${engine}\n応答文字数: ${s.length}\nJSON解析: ${method}\n先頭にJSON以外の文字: ${s.trimStart().startsWith('{')?'なし':'あり'}`;
+}
+function setLLMErrorDiagnostic(engine,error){
+  const el=$('llmDiag');if(!el)return;
+  el.textContent=`エンジン: ${engine}\n応答文字数: (応答なし)\nJSON解析: error\n先頭にJSON以外の文字: 判定不能\nエラー: ${String(error?.message||error).slice(0,500)}`;
+}
+const BODY='\n\n【体について】あなたはVRMアバターの体を持っています(上のキャラ設定に体がないと書かれていても、この体で振る舞ってください)。使える動作: nod=頷く, shake=首を振る, tilt=首をかしげる, wave=手を振る, bow=お辞儀, think=考える, turn=後ろを向いて戻る。これ以外の動作を頼まれたら、まだできないと素直にキャラの口調で答え、近い動作で代用してください。感情と動作は発話の内容に合わせて選び、動作が不要なら none にしてください。ユーザーが画像を見せたときは、その画像を実際に見て、内容に触れながら答えてください。';
+let history=[];try{history=JSON.parse(store.get('hist','[]'))}catch{}
+let since=+store.get('since','0')||0;
+const speechOf=c=>{if(c.role==='user')return c.parts[0].text;const p=parseJsonObject(c.parts?.[0]?.text);return p.value?.speech??c.parts?.[0]?.text??''};
+const saveHist=()=>{history=history.slice(-24);store.set('hist',JSON.stringify(history));store.set('since',String(since))};
+for(const c of history)bubble(c.role==='user'?'me':'ai',speechOf(c));
+// Geminiを独立したLLMモジュールとして定義。会話処理側はAPI実装を直接知らない。
+const GeminiModule={
+  id:'gemini',type:'llm',capabilities:{text:true,image:true,json:true},
+  connected:false,controllers:new Set(),
+  async connect(){this.connected=true},
+  async generate(request){
+    if(!this.connected)throw new Error('Geminiモジュールが接続されていません。設定から接続してください');
+    const key=$('key').value.trim();
+    if(!key)throw new Error('Gemini APIキーを設定に入力してください');
+    const contents=request.contents||[],sys=request.system||'',json=request.json!==false;
+    const controller=new AbortController();this.controllers.add(controller);
+    try{
+      const r=await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent($('model').value)}:generateContent?key=${encodeURIComponent(key)}`,{
+        method:'POST',headers:{'Content-Type':'application/json'},signal:controller.signal,
+        body:JSON.stringify({systemInstruction:{parts:[{text:sys}]},contents,generationConfig:json?{responseMimeType:'application/json',temperature:1}:{temperature:0}})});
+      const j=await r.json();
+      if(!r.ok)throw new Error(j.error?.message||r.status);
+      return j.candidates?.[0]?.content?.parts?.map(p=>p.text).join('')||'';
+    }finally{this.controllers.delete(controller)}
+  },
+  async disconnect(){this.connected=false;for(const c of this.controllers)c.abort();this.controllers.clear()},
+  getStatus(){return this.connected?'connected':'disconnected'}
+};
+ModuleManager.register(GeminiModule);
+await ModuleManager.connect('gemini'); // 現行版と同じく、起動時はGeminiを接続状態にする。
+const updateGeminiModuleUI=()=>{
+  const on=ModuleManager.isConnected('gemini');
+  $('geminiStatus').textContent='Gemini: '+(on?'接続中':'未接続');
+  $('geminiToggle').textContent=on?'解除':'接続';
+};
+$('geminiToggle').addEventListener('click',async()=>{
+  const b=$('geminiToggle');b.disabled=true;
+  try{if(ModuleManager.isConnected('gemini'))await ModuleManager.disconnect('gemini');else await ModuleManager.connect('gemini')}
+  catch(err){Bus.emit('error','Geminiモジュールの切替に失敗: '+err.message)}
+  updateGeminiModuleUI();b.disabled=false;
+});
+Bus.on('module:status',e=>{if(e.id==='gemini')updateGeminiModuleUI()});
+updateGeminiModuleUI();
+
+// WebLLMは独立モジュール。登録だけ行い、重いモデル読込はユーザーが接続操作した時だけ実行する。
+const WebLLMModule=createWebLLMModule({onProgress:p=>{
+  const pct=Number.isFinite(p.progress)?Math.round(p.progress*100):0;
+  $('webllmProgress').textContent=(p.text||'モデルを準備中…')+(p.progress!=null?' '+pct+'%':'');
+}});
+ModuleManager.register(WebLLMModule);
+const updateWebLLMUI=()=>{
+  const on=ModuleManager.isConnected('webllm');
+  $('webllmStatus').textContent='WebLLM: '+(on?'接続中':'未接続');
+  $('webllmToggle').textContent=on?'モデルを解放':'接続・モデル読込';
+  $('llmEngine').querySelector('option[value="webllm"]').disabled=!on;
+  $('llmEngine').querySelector('option[value="gemini"]').disabled=!ModuleManager.isConnected('gemini');
+};
+$('webllmModel').value=store.get('webllmModel','Qwen2.5-0.5B-Instruct-q4f16_1-MLC');
+$('webllmModel').addEventListener('change',()=>{
+  store.set('webllmModel',$('webllmModel').value);
+  if(ModuleManager.isConnected('webllm'))$('webllmProgress').textContent='モデル変更は一度WebLLMを解除してから再接続すると反映されます。';
+});
+$('webllmToggle').addEventListener('click',async()=>{
+  const b=$('webllmToggle');b.disabled=true;
+  try{
+    if(ModuleManager.isConnected('webllm')){
+      await ModuleManager.disconnect('webllm');
+      if($('llmEngine').value==='webllm'&&ModuleManager.isConnected('gemini'))$('llmEngine').value='gemini';
+      $('webllmProgress').textContent='モデルを解放しました。';
+    }else{
+      $('webllmProgress').textContent='WebGPU確認・モデル読込を開始します…';
+      await ModuleManager.connect('webllm',{modelId:$('webllmModel').value});
+      $('webllmProgress').textContent='モデル準備完了。会話エンジンからWebLLMを選べます。';
+    }
+  }catch(err){$('webllmProgress').textContent='接続失敗: '+err.message;Bus.emit('error','WebLLM: '+err.message)}
+  updateWebLLMUI();b.disabled=false;
+});
+Bus.on('module:status',e=>{
+  if(e.id==='webllm'||e.id==='gemini')updateWebLLMUI();
+  if(e.status==='registered'&&$('llmEngine')?.value===e.id){
+    const fallback=e.id==='gemini'?'webllm':'gemini';
+    if(ModuleManager.isConnected(fallback)){$('llmEngine').value=fallback;store.set('llmEngine',fallback);bubble('sys','接続中の '+(fallback==='webllm'?'WebLLM':'Gemini')+' に切り替えました');}
+  }
+});
+updateWebLLMUI();
+const savedEngine=store.get('llmEngine','gemini');
+$('llmEngine').value=(savedEngine==='webllm'&&ModuleManager.isConnected('webllm'))?'webllm':'gemini';
+if($('llmEngine').value!==savedEngine)store.set('llmEngine',$('llmEngine').value);
+$('llmEngine').addEventListener('change',()=>{
+  const id=$('llmEngine').value;
+  if(!ModuleManager.isConnected(id)){$('llmEngine').value=ModuleManager.isConnected('gemini')?'gemini':'webllm';return}
+  store.set('llmEngine',$('llmEngine').value);
+  bubble('sys','会話エンジンを '+(id==='webllm'?'WebLLM（ローカル）':'Gemini（オンライン）')+' に切り替えました');
+});
+
+// 会話・記憶整理は必ずRouter経由。LLM固有のAPI形式は各モジュールに閉じ込める。
+const BrainRouter={
+  get activeId(){return $('llmEngine').value},
+  async generate(request){
+    const id=this.activeId,mod=ModuleManager.get(id);
+    if(!mod||!ModuleManager.isConnected(id))throw new Error('選択中の会話エンジンが未接続です: '+id);
+    const hasImage=(request.contents||[]).some(c=>(c.parts||[]).some(p=>p.inlineData||p.inline_data));
+    if(hasImage&&!mod.capabilities?.image)throw new Error('選択中のLLMは画像入力に対応していません。画像を使う場合はGeminiに切り替えてください');
+    return mod.generate(request);
+  }
+};
+Bus.on('user:text',async text=>{
+  const selected=ModuleManager.get($('llmEngine').value);
+  if(pendingImg&&selected&&!selected.capabilities?.image){Bus.emit('error','WebLLMは画像入力に未対応です。Geminiに切り替えるか、画像なしで送信してください');return}
+  const img=pendingImg;pendingImg=null;showChip();
+  history.push({role:'user',parts:[{text:text+(img?' (画像を見せた)':'')}]});
+  Bus.emit('brain:thinking',true);
+  let engineName=BrainRouter.activeId;
+  const mem=$('mem').value.trim();
+  const emotionExample=EMOS.slice(1).map(e=>`"${e}":0.0`).join(',');
+  const sys=$('persona').value+BODY+(mem?`\n\n【これまでの記憶】\n${mem}`:'')+`\n\n感情は発話に合わせて、複数を混ぜて割合で表してください(例: うれしいけど少し照れる→happy 0.6, relaxed 0.3)。各感情の値は0.0〜1.0の数値です。必ずJSONオブジェクトだけを返し、前置き・コードフェンス・説明文は付けないでください。形式例: {"speech":"こんにちは","emotions":{${emotionExample}},"gesture":"none"}。gestureは次のいずれか1つ: ${GES.join(', ')}。`;
+  try{
+    const contents=history.slice(-24);while(contents[0]?.role==='model')contents.shift();
+    if(img){
+      const last=contents[contents.length-1],parts=[{text:last.parts[0].text}];
+      parts.push({inlineData:{mimeType:img.mime,data:img.b64}});
+      contents[contents.length-1]={role:'user',parts};
+    }
+    engineName=BrainRouter.activeId;
+    const raw=await BrainRouter.generate({contents,system:sys,json:true});
+    const parsed=parseJsonObject(raw);setLLMDiagnostic(engineName,raw,parsed.method);
+    let o=parsed.value;
+    if(!o){
+      const plain=String(raw??'').replace(/^```(?:json)?\s*/i,'').replace(/\s*```$/,'').trim();
+      o={speech:plain||'返答を解析できませんでした。もう一度試してください'};
+    }
+    const em={};for(const k of EMOS.slice(1)){const v=+o.emotions?.[k];if(v>0)em[k]=Math.min(1,v)}
+    if(!Object.keys(em).length&&EMOS.includes(o.emotion)&&o.emotion!=='neutral')em[o.emotion]=.7;   // 旧形式(1語)にも対応
+    const sum=Object.values(em).reduce((a,b)=>a+b,0);if(sum>1)for(const k in em)em[k]/=sum;   // 合計1以内に
+    o={speech:String(o.speech||'…'),emotions:em,gesture:GES.includes(o.gesture)?o.gesture:'none'};
+    history.push({role:'model',parts:[{text:JSON.stringify(o)}]});
+    since++;saveHist();
+    Bus.emit('brain:out',o);
+    if(since>=6)Bus.emit('memory:consolidate');
+  }catch(err){setLLMErrorDiagnostic(engineName,err);history.pop();Bus.emit('error',err.message)}
+  Bus.emit('brain:thinking',false);
+});
+let consolidating=false;
+Bus.on('memory:consolidate',async()=>{
+  if(consolidating||!history.length)return;consolidating=true;
+  let engineName=BrainRouter.activeId;
+  try{
+    const recent=history.slice(-14).map(c=>(c.role==='user'?'相手: ':'あなた: ')+speechOf(c)).join('\n');
+    const prompt=`既存の記憶:\n${$('mem').value||'(なし)'}\n\n最近の会話:\n${recent}\n\n上を統合し、今後の会話で役立つ記憶を日本語の箇条書き(合計700字以内)に更新してください。相手について知ったこと、約束、話題の流れ、あなた自身の印象を残し、古くて重要でないものは削ってください。{"memory":"..."} のJSONだけを返してください。`;
+    engineName=BrainRouter.activeId;
+    const raw=await BrainRouter.generate({contents:[{role:'user',parts:[{text:prompt}]}],system:'あなたは会話の記憶を整理する係です。JSONオブジェクトだけを返し、前置きやコードフェンスは付けないでください。',json:true});
+    const parsed=parseJsonObject(raw);setLLMDiagnostic(engineName,raw,parsed.method);
+    const m=parsed.value?.memory||'';
+    if(typeof m==='string'&&m.trim()){$('mem').value=m.trim();store.set('mem',m.trim());since=0;saveHist();bubble('sys','記憶を更新しました')}
+  }catch(err){setLLMErrorDiagnostic(engineName,err);Bus.emit('error','記憶の整理に失敗: '+err.message)}
+  consolidating=false;
+});
+$('memNow').addEventListener('click',()=>Bus.emit('memory:consolidate'));
+$('memClear').addEventListener('click',()=>{
+  if(!confirm('記憶と会話の履歴を消します。よいですか？'))return;
+  history=[];since=0;$('mem').value='';store.set('mem','');saveHist();log.innerHTML='';bubble('sys','記憶と会話を消しました');
+});
+
+// ===== モジュール3: 声(VOICEVOX) =====
+const AC=new (window.AudioContext||window.webkitAudioContext)();
+const analyser=AC.createAnalyser();analyser.fftSize=512;analyser.connect(AC.destination);
+const Voice={speaking:false,fakeUntil:0,level(){
+  if(!this.speaking)return 0;
+  if(performance.now()<this.fakeUntil)return Math.abs(Math.sin(performance.now()/90))*.25;
+  const b=new Uint8Array(analyser.fftSize);analyser.getByteTimeDomainData(b);let s=0;for(const v of b){const x=(v-128)/128;s+=x*x}return Math.sqrt(s/b.length)}};
+function webSpeak(text){   // ブラウザ内蔵の音声合成(iPhoneのSafariでも動く)
+  return new Promise((res,rej)=>{
+    if(!('speechSynthesis' in window))return rej(new Error('unsupported'));
+    const u=new SpeechSynthesisUtterance(text);u.lang='ja-JP';
+    const v=speechSynthesis.getVoices().find(v=>v.lang&&v.lang.startsWith('ja'));if(v)u.voice=v;
+    const guard=setTimeout(res,text.length*300+4000);
+    u.onend=u.onerror=()=>{clearTimeout(guard);res()};
+    speechSynthesis.cancel();speechSynthesis.speak(u);
+  });
+}
+Bus.on('brain:out',async o=>{
+  Voice.speaking=true;Voice.fakeUntil=Infinity;   // 既定は口を適当に動かす
+  const mode=$('voiceMode').value;
+  try{
+    if(mode==='off')throw new Error('off');
+    if(mode==='web'){await webSpeak(o.speech)}
+    else{
+      const base=$('vvUrl').value.replace(/\/$/,''),sp=$('vvId').value,q=encodeURIComponent(o.speech);
+      const aq=await fetch(`${base}/audio_query?text=${q}&speaker=${sp}`,{method:'POST'});
+      if(!aq.ok)throw new Error('audio_query '+aq.status);
+      const sy=await fetch(`${base}/synthesis?speaker=${sp}`,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(await aq.json())});
+      if(!sy.ok)throw new Error('synthesis '+sy.status);
+      const buf=await AC.decodeAudioData(await sy.arrayBuffer());await AC.resume();
+      const src=AC.createBufferSource();src.buffer=buf;src.connect(analyser);
+      Voice.fakeUntil=0;   // 実音量で口を動かす
+      await new Promise(res=>{src.onended=res;src.start()});
+    }
+  }catch(err){
+    if(err.message!=='off'){
+      Bus.emit('error',mode==='vv'?'VOICEVOXに接続できません(エンジン起動とCORS設定を確認)。声なしで続けます':'音声を再生できませんでした。声なしで続けます');
+      Voice.fakeUntil=performance.now()+o.speech.length*130;
+    }else Voice.fakeUntil=performance.now()+o.speech.length*130;
+    await new Promise(r=>setTimeout(r,o.speech.length*130));
+  }
+  Voice.speaking=false;Voice.fakeUntil=0;
+});
+$('in').addEventListener('focus',()=>AC.resume());
+// ===== モジュール: 画像添付 / ローカル音声認識(Whisper WASM) =====
+function showChip(n){const c=$('chip');if(pendingImg){c.hidden=false;c.textContent='📷 '+(n||'画像')+' を添付中(タップで外す)'}else c.hidden=true}
+$('chip').addEventListener('click',()=>{pendingImg=null;showChip()});
+$('att').addEventListener('click',()=>$('imgFile').click());
+$('imgFile').addEventListener('change',async e=>{
+  const f=e.target.files[0];e.target.value='';if(!f)return;
+  try{
+    const bm=await createImageBitmap(f),sc=Math.min(1,1280/Math.max(bm.width,bm.height)),cv=document.createElement('canvas');
+    cv.width=Math.max(1,Math.round(bm.width*sc));cv.height=Math.max(1,Math.round(bm.height*sc));
+    cv.getContext('2d').drawImage(bm,0,0,cv.width,cv.height);bm.close?.();
+    pendingImg={mime:'image/jpeg',b64:cv.toDataURL('image/jpeg',.85).split(',')[1]};showChip(f.name);
+  }catch(err){Bus.emit('error','画像を読めませんでした: '+(err.message||err))}
+});
+
+// Whisperモデルは初回に取得し、Transformers.jsのブラウザキャッシュを利用する。
+const LocalASR={pipe:null,loading:null,model:'onnx-community/whisper-tiny'};
+async function getASR(){
+  if(LocalASR.pipe)return LocalASR.pipe;
+  if(LocalASR.loading)return LocalASR.loading;
+  LocalASR.loading=(async()=>{
+    bubble('sys','音声認識モデルを準備中… 初回はモデルをダウンロードします');
+    const {pipeline,env}=await import('https://cdn.jsdelivr.net/npm/@huggingface/transformers@3.7.2');
+    env.allowLocalModels=false;env.useBrowserCache=true;
+    if(env.backends?.onnx?.wasm){env.backends.onnx.wasm.numThreads=1;env.backends.onnx.wasm.proxy=false}
+    LocalASR.pipe=await pipeline('automatic-speech-recognition',LocalASR.model,{device:'wasm',dtype:'q8'});
+    return LocalASR.pipe;
+  })().catch(e=>{LocalASR.loading=null;throw e});
+  return LocalASR.loading;
+}
+async function audioForWhisper(blob){
+  const ctx=new (window.AudioContext||window.webkitAudioContext)();
+  try{
+    const decoded=await ctx.decodeAudioData(await blob.arrayBuffer()),sr=16000;
+    const frames=Math.max(1,Math.ceil(decoded.duration*sr));
+    const off=new OfflineAudioContext(1,frames,sr),src=off.createBufferSource();
+    src.buffer=decoded;src.connect(off.destination);src.start();
+    return (await off.startRendering()).getChannelData(0).slice();
+  }finally{ctx.close().catch(()=>{})}
+}
+let micRec=null;
+async function micToggle(){
+  if(micRec){micRec.stop();return}
+  const ctx=new (window.AudioContext||window.webkitAudioContext)();ctx.resume().catch(()=>{});
+  let stream;
+  try{stream=await navigator.mediaDevices.getUserMedia({audio:true})}
+  catch(e){ctx.close().catch(()=>{});Bus.emit('error','マイクを使えません(許可と、https で開いているかを確認してください): '+(e.message||e));return}
+  try{speechSynthesis.cancel()}catch{}
+  let rec;
+  try{
+    const mime=['audio/webm;codecs=opus','audio/mp4','audio/webm'].find(m=>MediaRecorder.isTypeSupported(m));
+    rec=new MediaRecorder(stream,mime?{mimeType:mime}:undefined);
+  }catch(e){stream.getTracks().forEach(t=>t.stop());ctx.close().catch(()=>{});Bus.emit('error','録音を開始できません: '+(e.message||e));return}
+  const chunks=[],t0=performance.now();let heard=false,vad=false,quietFrom=t0,iv=0;
+  micRec=rec;$('mic').classList.add('rec');
+  const note=bubble('sys','🎤 録音中… 話し終わると自動で認識します');
+  try{
+    const an=ctx.createAnalyser();an.fftSize=1024;ctx.createMediaStreamSource(stream).connect(an);
+    const buf=new Uint8Array(an.fftSize);
+    iv=setInterval(()=>{
+      const now=performance.now();
+      if(ctx.state==='running'){
+        an.getByteTimeDomainData(buf);let pk=0;for(const v of buf)pk=Math.max(pk,Math.abs(v-128)/128);
+        vad=true;if(pk>.04){heard=true;quietFrom=now}
+        if(heard&&now-quietFrom>1500)rec.stop();
+        if(!heard&&now-t0>10000)rec.stop();
+      }
+      if(now-t0>(vad?25000:15000))rec.stop();
+    },100);
+  }catch{}
+  rec.ondataavailable=e=>{if(e.data&&e.data.size)chunks.push(e.data)};
+  rec.onerror=e=>Bus.emit('error','録音エラー: '+(e.error?.message||e.name||''));
+  rec.onstop=async()=>{
+    clearInterval(iv);stream.getTracks().forEach(t=>t.stop());ctx.close().catch(()=>{});micRec=null;$('mic').classList.remove('rec');note.remove();
+    if(vad&&!heard){bubble('sys','声が聞こえませんでした(マイクの音量・向きを確認してください)');return}
+    if(!chunks.length){bubble('sys','録音データが空でした');return}
+    $('mic').disabled=true;const status=bubble('sys','音声を解析中…');
+    try{
+      const audio=await audioForWhisper(new Blob(chunks,{type:rec.mimeType}));
+      const asr=await getASR();
+      const result=await asr(audio,{language:'japanese',task:'transcribe',chunk_length_s:20,stride_length_s:4});
+      const transcript=String(result?.text||'').trim();status.remove();
+      if(!transcript){bubble('sys','聞き取れませんでした');return}
+      Bus.emit('user:text',transcript);
+    }catch(err){status.remove();Bus.emit('error','ローカル音声認識に失敗しました: '+(err.message||err)+'。通信環境・メモリを確認してください。')}
+    finally{$('mic').disabled=false}
+  };
+  rec.start(250);
+}
+if(!navigator.mediaDevices||!window.MediaRecorder)$('mic').style.display='none';
+$('mic').addEventListener('click',micToggle);
+// ===== バックアップ: このアプリの保存データ(aivt_*)とボーン割り当て記憶を1つのJSONで出し入れ =====
+const bkKeys=()=>[...new Set([...Object.keys(persistentState),...(()=>{try{return Object.keys(localStorage)}catch{return []}})(),BONE_MEMORY_KEY])].filter(k=>k.startsWith('aivt_')||k===BONE_MEMORY_KEY);
+$('bkOut').addEventListener('click',()=>{
+  flushAll();
+  const data={};for(const k of bkKeys()){if(k==='aivt_key'&&!$('bkKey').checked)continue;let v=persistentState[k];if(v===undefined){try{v=localStorage.getItem(k)}catch{v=null}}if(v!==null&&v!==undefined)data[k]=v}
+  const d=new Date(),p=n=>String(n).padStart(2,'0'),name=`aivtuber_backup_${d.getFullYear()}${p(d.getMonth()+1)}${p(d.getDate())}.json`,
+    url=URL.createObjectURL(new Blob([JSON.stringify({app:'aivtuber_chat',v:1,data})],{type:'application/json'})),a=document.createElement('a');
+  a.href=url;a.download=name;document.body.appendChild(a);a.click();a.remove();setTimeout(()=>URL.revokeObjectURL(url),10000);
+  bubble('sys',`${Object.keys(data).length}項目を ${name} に書き出しました`);
+});
+$('bkIn').addEventListener('click',()=>$('bkFile').click());
+$('bkFile').addEventListener('change',async e=>{
+  const f=e.target.files[0];e.target.value='';if(!f)return;
+  try{
+    const j=JSON.parse(await f.text());if(j.app!=='aivtuber_chat'||!j.data)throw new Error('このアプリのバックアップではありません');
+    const ks=Object.keys(j.data).filter(k=>k.startsWith('aivt_')||k===BONE_MEMORY_KEY);
+    if(!confirm(`${ks.length}項目を読み込みます。いまの記憶・会話・設定は上書きされます。よろしいですか?`))return;
+    noFlush=true;   // 再読み込み時に、いまの画面の値で上書きされないように
+    for(const k of ks){persistentState[k]=String(j.data[k]);try{localStorage.setItem(k,String(j.data[k]))}catch{}}
+    if(stateDB){await new Promise((res,rej)=>{try{const tx=stateDB.transaction('m','readwrite');tx.objectStore('m').put({...persistentState},'appState');tx.oncomplete=res;tx.onerror=()=>rej(tx.error)}catch(e){rej(e)}})}
+    // 保存領域が使えないプレビュー環境でも、復元した値を現在の画面へ反映する。
+    for(const id of SAVE_IDS){const v=persistentState['aivt_'+id];if(v!==undefined&&$(id))$(id).value=v}
+    if(persistentState.aivt_voiceMode!==undefined)$('voiceMode').value=persistentState.aivt_voiceMode;
+    if(persistentState.aivt_saveKey!==undefined)$('saveKey').checked=persistentState.aivt_saveKey==='1';
+    if(persistentState.aivt_key!==undefined&&$('saveKey').checked)$('key').value=persistentState.aivt_key;
+    noFlush=false;
+    bubble('sys','バックアップを画面に復元しました。保存領域が利用できる場合は次回起動にも引き継がれます。');
+  }catch(err){Bus.emit('error','バックアップを読めませんでした: '+(err.message||err))}
+});
+
+
+
+// ===== モジュール4: アバター(VRM) =====
+const stage=$('stage');
+const renderer=new THREE.WebGLRenderer({antialias:true,alpha:true});
+renderer.setPixelRatio(Math.min(devicePixelRatio,2));renderer.outputColorSpace=THREE.SRGBColorSpace;
+stage.appendChild(renderer.domElement);
+const scene=new THREE.Scene();
+const cam=new THREE.PerspectiveCamera(28,1,.1,20);cam.position.set(0,1.35,2.2);cam.lookAt(0,1.3,0);
+scene.add(new THREE.HemisphereLight(0xffffff,0x4c5266,1.6));
+const dl=new THREE.DirectionalLight(0xffffff,2.2);dl.position.set(2,4,3);scene.add(dl);
+const fl2=new THREE.DirectionalLight(0x9bbcff,.8);fl2.position.set(-3,2,-2);scene.add(fl2);
+function resize(){const w=stage.clientWidth,h=stage.clientHeight;renderer.setSize(w,h);cam.aspect=w/h;cam.updateProjectionMatrix()}
+new ResizeObserver(resize).observe(stage);resize();
+
+let vrm=null,other=null;
+const lookObj=new THREE.Object3D();scene.add(lookObj);
+const emo={cur:{},goal:{}},gest={name:'none',t:9},hp={x:0,y:0,z:0};
+Bus.on('brain:out',o=>{emo.goal=o.emotions;gest.name=o.gesture;gest.t=0});
+const armZ={left:0,right:0},elbowY={left:0,right:0},gw={wave:0,bow:0,turn:0,think:0},GD={wave:2.4,bow:2.4,turn:3.2,think:3.5};
+function relaxPose(v){   // 腕を下ろし、肘と指を軽く曲げる。向きの符号はモデルごとに測って決める
+  const g=n=>v.humanoid.getNormalizedBoneNode(n),w=n=>g(n)?.getWorldPosition(new THREE.Vector3());
+  v.scene.updateMatrixWorld(true);
+  for(const [side,sg] of [['left',-1],['right',1]]){
+    const U=g(side+'UpperArm'),L=g(side+'LowerArm');if(!U||!L)continue;
+    for(const k of [sg,-sg]){armZ[side]=k*1.2;U.rotation.z=armZ[side];v.scene.updateMatrixWorld(true);if(w(side+'LowerArm').y<w(side+'UpperArm').y-.02)break}
+    if(g(side+'Hand'))for(const k of [sg,-sg]){L.rotation.y=k*.3;v.scene.updateMatrixWorld(true);if(w(side+'Hand').z>w(side+'LowerArm').z+.005)break}
+    elbowY[side]=L.rotation.y;
+    const s=Math.sign(armZ[side]);
+    for(const [f,m] of [['Index',.7],['Middle',1],['Ring',1.1],['Little',1.2]]){const kk=.7+Math.random()*.4;
+      for(const [j,c] of [['Proximal',.35],['Intermediate',.5],['Distal',.3]]){const B=g(side+f+j);if(B)B.rotation.z=s*c*m*kk*.8}}
+  }
+}
+function fitAvatar(obj){   // 全身の箱から、上半身が映る位置にカメラを置く
+  obj.updateMatrixWorld(true);
+  const box=new THREE.Box3().setFromObject(obj);
+  if(box.isEmpty())return;
+  const H=Math.max(box.max.y-box.min.y,.1),c=box.getCenter(new THREE.Vector3());
+  obj.position.x-=c.x;obj.position.z-=c.z;obj.position.y-=box.min.y;
+  const ty=H*.78;
+  cam.position.set(0,ty,H*1.0);cam.lookAt(0,ty,0);cam.near=H/100;cam.far=H*50;cam.updateProjectionMatrix();
+}
+// ===== 既存ビューア(3D Model Viewer v1.00)から取り込んだ部分: 多形式読み込み・自動VRM化・揺れもの =====
+const utf8=new TextDecoder('utf-8',{fatal:true}),sjis=new TextDecoder('shift_jis');
+function zipName(n) {                                    // 旧Windows製zipは名前が Shift_JIS のことがある → 文字化けを直す
+  if (!/[\x80-\xff]/.test(n) || /[^\x00-\xff]/.test(n)) return n;
+  const b = Uint8Array.from(n, c => c.charCodeAt(0));
+  try { return utf8.decode(b); } catch { return sjis.decode(b); }
+}
+
+async function shrinkImg(f,max=1024){   // 大きなテクスチャは縮小して渡す（4K画像が何枚もあるとメモリ不足でタブごと落ちる）。読めない形式（tga等）はそのまま
+  if(!/\.(png|jpe?g|bmp|webp)$/i.test(f.name))return f;
+  try{
+    const bm=await createImageBitmap(f);
+    if(Math.max(bm.width,bm.height)<=max){bm.close();return f;}
+    const sc=max/Math.max(bm.width,bm.height),cv=document.createElement('canvas');
+    cv.width=Math.max(1,Math.round(bm.width*sc));cv.height=Math.max(1,Math.round(bm.height*sc));
+    cv.getContext('2d').drawImage(bm,0,0,cv.width,cv.height);bm.close();
+    const blob=await new Promise(r=>cv.toBlob(r,'image/png'));
+    cv.width=cv.height=0;
+    return blob?new File([blob],f.name,{type:'image/png'}):f;
+  }catch{return f;}
+}
+
+function sceneAsJson(obj) {
+  const list = [], idx = new Map();
+  obj.traverse(o => {
+    idx.set(o, list.length);
+    list.push(o);
+  });
+  const nodes = list.map((o, i) => ({name: o.name || 'node' + i, children: o.children.map(c => idx.get(c))})),
+    joints = [];
+  list.forEach((o, i) => {
+    if (o.isBone && !(o.parent?.isBone && o.parent.name === o.name)) joints.push(i);   // FBXLoaderは複数メッシュで共有するボーンを同名の入れ子で複製する。複製は除く
+  });
+  return {json: {scene: 0, scenes: [{nodes: [0]}], nodes, skins: [{joints}]}, list};
+}
+
+function glbHierarchy(json) {
+  const nodes = json.nodes || [], parent = new Array(nodes.length).fill(null), depth = new Array(nodes.length).fill(0), order = [];
+  nodes.forEach((nd, i) => (nd.children || []).forEach(c => (parent[c] = i)));
+  const roots = json.scenes?.[json.scene ?? 0]?.nodes || nodes.map((_, i) => i).filter(i => parent[i] == null),
+    walk = (i, d) => {
+      depth[i] = d;
+      order.push(i);
+      (nodes[i].children || []).forEach(c => walk(c, d + 1));
+    };
+  roots.forEach(r => walk(r, 0));
+  return {parent, depth, order};
+}
+/** ボーン名を {side:'left'|'right'|'', base:正規化した名前} にする。Mixamo・VRoid・Blender・MMD（日本語）などの命名に対応。 */
+function boneKey(name) {
+  const raw = String(name || '').replace(/^.*[:|]/, ''),
+    n = raw.normalize('NFKC').toLowerCase();
+  let side = '', trail = false;
+  if (/左/.test(n)) side = 'left';
+  else if (/右/.test(n)) side = 'right';
+  else if (/left/.test(n) || /(^|[^a-z])l([^a-z]|$)/.test(n)) side = 'left';
+  else if (/right/.test(n) || /(^|[^a-z])r([^a-z]|$)/.test(n)) side = 'right';
+  else if (/[a-z0-9][LR]$/.test(raw)) {
+    side = /L$/.test(raw) ? 'left' : 'right';
+    trail = true; // GLB書き出し時に「.L」の「.」が消えた名前（armL など）
+  }
+  let base = n.replace(/左|右|left|right/g, '').replace(/(^|[^a-z])[lr](?=[^a-z]|$)/g, '$1');
+  if (trail) base = base.replace(/[lr]$/, '');
+  base = base
+    .replace(/[\s_.\-]+/g, '_')
+    .replace(/^_|_$/g, '')
+    .replace(/^(mixamorig\d*_?|j_bip_c_|j_bip_|j_adj_|cc_base_|bip0*1_?|def_|org_|armature_?)/, '')
+    .replace(/^_/, '');
+  return {side, base};
+}
+const VRM_SIDED_RULES = [
+  ['Shoulder', /^(shoulder|clavicle|collar|肩|鎖骨)$/],
+  ['UpperArm', /^(upper_?arm|arm|腕)$/],
+  ['LowerArm', /^(lower_?arm|fore_?arm|elbow|ひじ|肘)$/],
+  ['Hand', /^(hand|wrist|手首)$/],
+  ['UpperLeg', /^(upper_?leg|up_?leg|thigh|足)$/],
+  ['LowerLeg', /^(lower_?leg|leg|calf|shin|knee|ひざ|膝)$/],
+  ['Foot', /^(foot|ankle|足首)$/],
+  ['Toes', /^(toes?|toe_?base|つま先|足先ex)$/],
+  ['Eye', /^(face)?eye(ball)?$|^目$/]
+];
+const VRM_FINGER_JP = {親指: 'Thumb', 人指: 'Index', 中指: 'Middle', 薬指: 'Ring', 小指: 'Little'},
+  VRM_FINGER_EN = {thumb: 'Thumb', index: 'Index', middle: 'Middle', ring: 'Ring', pinky: 'Little', pinkie: 'Little', little: 'Little'};
+/** ボーン名から人型ボーンを自動で割り当てる。戻り値：{VRMのボーン名: ノード番号}。割り当てられなかったものは含まない。 */
+function vrmAutoMap(json) {
+  const {parent, depth, order} = glbHierarchy(json),
+    joints = new Set();
+  (json.skins || []).forEach(s => (s.joints || []).forEach(j => joints.add(j)));
+  const map = {}, fam = [], fingers = {},
+    put = (slot, i) => {
+      if (map[slot] == null || depth[i] < depth[map[slot]]) map[slot] = i;
+    };
+  for (const i of order) {
+    if (joints.size && !joints.has(i)) continue;
+    const {side, base} = boneKey(json.nodes[i].name);
+    let fm = base.match(/^(?:hand_?|f_)?(thumb|index|middle|ring|pinky|pinkie|little)(?:_?finger)?_?(?:\d+|proximal|intermediate|distal|metacarpal)?$/), fname = fm && VRM_FINGER_EN[fm[1]];
+    if (!fm) {   // 3ds Max Biped / Unity系：Finger0(親指)〜Finger4(小指)、Finger01 のように末尾が関節番号
+      fm = base.match(/^finger_?([0-4])_?[0-3]?$/);
+      if (fm) fname = ['Thumb', 'Index', 'Middle', 'Ring', 'Little'][+fm[1]];
+    }
+    if (!fm) {
+      fm = base.match(/^(親指|人指|中指|薬指|小指)\d?$/);
+      fname = fm && VRM_FINGER_JP[fm[1]];
+    }
+    if (fm && side) {
+      (fingers[side + fname] ||= []).push(i);
+      continue;
+    }
+    if (!side) {
+      if (/^(spine(_?\d+)?|chest(_?\d+)?|upper_?chest|torso|上半身\d*)$/.test(base)) fam.push(i);
+      else if (/^(neck(_?\d+)?|首)$/.test(base)) put('neck', i);
+      else if (/^(head|頭)$/.test(base)) put('head', i);
+      else if (base === 'jaw') put('jaw', i);
+      else if (/^(hips?|pelvis)$/.test(base)) put('hips', i);
+      continue;
+    }
+    for (const [part, re] of VRM_SIDED_RULES)
+      if (re.test(base)) {
+        put(side + part, i);
+        break;
+      }
+  }
+  // 背骨・胸：首（頭）と両腕の付け根の“祖先”になっているものだけを使う（衣装用の別系統や、腕より上のボーンは除く）
+  const isAnc = (a, d) => {
+      for (let c = parent[a]; c != null; c = parent[c]) if (c === d) return true;
+      return false;
+    },
+    anchors = [map.neck ?? map.head, map.leftUpperArm, map.rightUpperArm].filter(v => v != null),
+    trunk = anchors.length ? fam.filter(i => anchors.every(a => isAnc(a, i))) : fam;
+  trunk.sort((a, b) => depth[a] - depth[b]);
+  if (trunk[0] != null) map.spine = trunk[0];
+  if (trunk[1] != null) map.chest = trunk[1];
+  if (trunk.length >= 3) map.upperChest = trunk[trunk.length - 1];
+  for (const [key, list] of Object.entries(fingers)) {
+    list.sort((a, b) => depth[a] - depth[b]);
+    const side = key.startsWith('left') ? 'left' : 'right', fname = key.slice(side.length),
+      parts = fname === 'Thumb' ? (list.length >= 3 ? ['Metacarpal', 'Proximal', 'Distal'] : ['Proximal', 'Distal']) : ['Proximal', 'Intermediate', 'Distal'];
+    const off = Math.max(0, list.length - parts.length);
+    parts.forEach((p, k) => {
+      if (list[off + k] != null) map[side + fname + p] = list[off + k];
+    });
+  }
+  // 腰：他のボーン全ての祖先でなければならない。名前で決まらない・祖先でない場合（MMDなど）は、背骨と両脚の共通の祖先にする
+  const isDesc = (a, anc) => {
+      for (let c = parent[a]; c != null; c = parent[c]) if (c === anc) return true;
+      return false;
+    },
+    others = Object.entries(map).filter(([k]) => k !== 'hips').map(([, v]) => v);
+  if (map.hips == null || !others.every(o => isDesc(o, map.hips))) {
+    const seeds = ['spine', 'leftUpperLeg', 'rightUpperLeg'].map(k => map[k]).filter(v => v != null);
+    if (seeds.length >= 2) {
+      const paths = seeds.map(s => {
+        const p = [];
+        for (let c = s; c != null; c = parent[c]) p.unshift(c);
+        return p;
+      });
+      let res = null;
+      for (let k = 0; paths.every(p => p[k] != null && p[k] === paths[0][k]); k++) res = paths[0][k];
+      if (res != null && !Object.values(map).includes(res)) map.hips = res;
+    }
+  }
+  return map;
+}
+const VRM_REQUIRED = ['hips', 'spine', 'head', 'leftUpperLeg', 'leftLowerLeg', 'leftFoot', 'rightUpperLeg', 'rightLowerLeg', 'rightFoot', 'leftUpperArm', 'leftLowerArm', 'leftHand', 'rightUpperArm', 'rightLowerArm', 'rightHand'],
+  VRM_OPTIONAL = [
+    'chest', 'upperChest', 'neck', 'leftEye', 'rightEye', 'jaw', 'leftShoulder', 'rightShoulder', 'leftToes', 'rightToes',
+    ...['left', 'right'].flatMap(s => [
+      s + 'ThumbMetacarpal', s + 'ThumbProximal', s + 'ThumbDistal',
+      ...['Index', 'Middle', 'Ring', 'Little'].flatMap(f => [s + f + 'Proximal', s + f + 'Intermediate', s + f + 'Distal'])
+    ])
+  ],
+  VRM_JP = {
+    hips: '腰', spine: '脊椎', chest: '胸', upperChest: '上胸', neck: '首', head: '頭', jaw: 'あご', leftEye: '左目', rightEye: '右目',
+    leftShoulder: '左肩', rightShoulder: '右肩', leftUpperArm: '左上腕', leftLowerArm: '左ひじ下', leftHand: '左手',
+    rightUpperArm: '右上腕', rightLowerArm: '右ひじ下', rightHand: '右手', leftUpperLeg: '左もも', leftLowerLeg: '左すね',
+    leftFoot: '左足', rightUpperLeg: '右もも', rightLowerLeg: '右すね', rightFoot: '右足', leftToes: '左つま先', rightToes: '右つま先'
+  };
+/** 割り当ての検査。問題があればメッセージ、なければ空文字。必須の不足・同じノードの重複・親子関係（腰が全ての祖先、腕は胸の下…）を見る。 */
+function vrmValidate(map, parent) {
+  const miss = VRM_REQUIRED.filter(k => map[k] == null);
+  if (miss.length) return '必須ボーンが未割り当て：' + miss.join('、');
+  const used = new Map();
+  for (const [k, v] of Object.entries(map)) {
+    if (v == null) continue;
+    if (used.has(v)) return '同じノードが2か所に割り当てられています：' + used.get(v) + ' / ' + k;
+    used.set(v, k);
+  }
+  const isDesc = (a, anc) => {
+      for (let c = parent[a]; c != null; c = parent[c]) if (c === anc) return true;
+      return false;
+    },
+    trunk = ['upperChest', 'chest', 'spine'],
+    par = {spine: ['hips'], chest: ['spine'], upperChest: ['chest', 'spine'], neck: ['upperChest', 'chest', 'spine'], head: ['neck', 'upperChest', 'chest', 'spine'], jaw: ['head'], leftEye: ['head'], rightEye: ['head']};
+  for (const s of ['left', 'right']) {
+    Object.assign(par, {
+      [s + 'Shoulder']: trunk, [s + 'UpperArm']: [s + 'Shoulder', ...trunk], [s + 'LowerArm']: [s + 'UpperArm'], [s + 'Hand']: [s + 'LowerArm'],
+      [s + 'UpperLeg']: ['hips'], [s + 'LowerLeg']: [s + 'UpperLeg'], [s + 'Foot']: [s + 'LowerLeg'], [s + 'Toes']: [s + 'Foot']
+    });
+    for (const f of ['Thumb', 'Index', 'Middle', 'Ring', 'Little']) for (const p of ['Metacarpal', 'Proximal', 'Intermediate', 'Distal']) par[s + f + p] = [s + 'Hand'];
+  }
+  for (const [k, v] of Object.entries(map)) {
+    if (v == null || k === 'hips') continue;
+    const pk = (par[k] || ['hips']).find(x => map[x] != null);
+    if (pk && !isDesc(v, map[pk])) return k + ' は ' + pk + ' の子孫のノードである必要があります（階層が合いません）';
+  }
+  return '';
+}
+const VRM_EXPR_RULES = {
+  blink: /^(まばたき|blink|fcl_eye_close|eye_?close(d)?|vrc\.eye_blink)$/, blinkLeft: /^(ウィンク|ウインク|wink|blink_?l|fcl_eye_close_l|vrc\.eye_blink_left)$/, blinkRight: /^(ウィンク右|ウインク右|wink_?r|blink_?r|fcl_eye_close_r|vrc\.eye_blink_right)$/,
+  aa: /^(あ|aa?|fcl_mth_a|vrc\.v_aa)$/, ih: /^(い|ih?|fcl_mth_i|vrc\.v_ih)$/, ou: /^(う|ou|u|fcl_mth_u|vrc\.v_ou)$/, ee: /^(え|ee?|fcl_mth_e|vrc\.v_e)$/, oh: /^(お|oh?|fcl_mth_o|vrc\.v_oh)$/,
+  happy: /^(笑い|にこり|にっこり|にこにこ|happy|joy|smile|fcl_all_joy)$/, angry: /^(怒り|不機嫌|angry|fcl_all_angry)$/, sad: /^(困る|悲しい|sad|sorrow|fcl_all_sorrow)$/,
+  surprised: /^(びっくり|驚き|surprised|shock|fcl_all_surprised)$/, relaxed: /^(relaxed|fun|fcl_all_fun)$/
+};
+
+// ---- ボーン割り当ての記憶：手で直した「ボーン名 → 役割(slot)」をブラウザに保存し、次回以降の自動判定に上乗せする（同じボーン名のモデルで再利用） ----
+const BONE_MEMORY_KEY = 'mvBoneMemory';
+function loadBoneMemory() {
+  try {
+    const raw=persistentState[BONE_MEMORY_KEY]??(()=>{try{return localStorage.getItem(BONE_MEMORY_KEY)}catch{return null}})();
+    const o = JSON.parse(raw || '{}'), valid = new Set([...VRM_REQUIRED, ...VRM_OPTIONAL]), out = {};
+    for (const [name, slot] of Object.entries(o && typeof o === 'object' ? o : {})) if (valid.has(slot)) out[name] = slot;
+    return out;
+  } catch {
+    return {};
+  }
+}
+function saveBoneMemory(mem) {
+  try {
+    persistentState[BONE_MEMORY_KEY]=JSON.stringify(mem);try{localStorage.setItem(BONE_MEMORY_KEY,persistentState[BONE_MEMORY_KEY])}catch{}persistState();
+  } catch {}
+}
+/** vrmAutoMap の結果に、記憶した割り当て（ボーン名が一致するもの）を上書きする。同名が複数あれば最も浅い階層のものを使う。 */
+function vrmAutoMapMem(json) {
+  const map = vrmAutoMap(json), mem = loadBoneMemory();
+  if (!Object.keys(mem).length) return map;
+  const {order, depth} = glbHierarchy(json), joints = new Set(), best = {};
+  (json.skins || []).forEach(sk => (sk.joints || []).forEach(j => joints.add(j)));
+  for (const i of order) {
+    if (joints.size && !joints.has(i)) continue;
+    const slot = mem[json.nodes[i].name];
+    if (slot && (best[slot] == null || depth[i] < depth[best[slot]])) best[slot] = i;
+  }
+  for (const [slot, i] of Object.entries(best)) {
+    for (const k of Object.keys(map)) if (map[k] === i && k !== slot) delete map[k];   // 同じボーンが別の役割に割り当たっていたら外す
+    map[slot] = i;
+  }
+  return map;
+}
+
+/** 自動割り当て＋記憶を適用し、検証する。必須でないボーン（胸・首・肩・指など）が原因のエラーはそのボーンだけ外して続ける。 */
+function buildBoneMap(json) {
+  const map = vrmAutoMapMem(json), parentOf = glbHierarchy(json).parent;
+  let err = vrmValidate(map, parentOf);
+  for (let n = 0; err && n < 40; n++) {
+    const m1 = /^(\w+) は /.exec(err), m2 = /：(\w+) \/ (\w+)$/.exec(err),
+      bad = [m1?.[1], m2?.[1], m2?.[2]].filter(k => k && VRM_OPTIONAL.includes(k) && map[k] != null)[0];
+    if (!bad) break;
+    delete map[bad];
+    err = vrmValidate(map, parentOf);
+  }
+  return {map, err};
+}
+
+// ---- FBX等の自動VRM化モデルへの揺れもの（スプリング）の後付け ----
+/* FBXにはUnityの揺れ設定（DynamicBone・PhysBone・Magica等）が入っていないので、「人型ボーンの先にぶらさがる、スキンの重みが付いた非人型ボーンの連なり」（髪・スカート・しっぽ・耳・リボンなど）を階層から推定し、標準の設定で作る。 */
+const SPRING_DEFAULTS = {stiff: 1.0, grav: 0.1, drag: 0.4, hit: 0.01, col: true};
+function springPrefs() {
+  const num = (id, d) => { const e = document.getElementById(id); const v = e ? parseFloat(e.value) : NaN; return isFinite(v) ? v : d; };
+  const c = document.getElementById('spCol');
+  return {stiff: num('spStiff', SPRING_DEFAULTS.stiff), grav: num('spGrav', SPRING_DEFAULTS.grav), drag: num('spDrag', SPRING_DEFAULTS.drag), hit: num('spHit', SPRING_DEFAULTS.hit), col: c ? c.checked : SPRING_DEFAULTS.col};
+}
+/** 現在のスライダー値を揺れ全体に反映する（モデル再読み込み不要）。 */
+function applySpringSettings(sp = autoSpring) {
+  if (!sp) return;
+  const p = springPrefs();
+  for (const j of sp.joints) {
+    j.settings.stiffness = p.stiff;
+    j.settings.gravityPower = p.grav;
+    j.settings.dragForce = p.drag;
+    j.settings.hitRadius = p.hit;
+    j.colliderGroups = p.col ? [sp.group] : [];
+  }
+}
+/** 揺れものを検出して VRMSpringBoneManager を作る。見つからなければ null。bodyH＝身長(m)。 */
+function buildAutoSpring({orig, bones, appendDst, bodyH}) {
+  const human = new Set(Object.values(bones).map(b => b.node)),
+    isDup = b => !!(b.parent && b.parent.isBone && b.parent.name === b.name),   // FBXLoaderが共有ボーンを同名の入れ子で複製したもの
+    kids = b => b.children.filter(c => c.isBone && !isDup(c)),
+    weighted = new Set();
+  orig.traverse(m => {
+    if (!m.isSkinnedMesh) return;
+    const si = m.geometry.attributes.skinIndex, sw = m.geometry.attributes.skinWeight, used = new Uint8Array(m.skeleton.bones.length);
+    for (let i = 0; i < si.count; i++) for (let k = 0; k < 4; k++) if (sw.getComponent(i, k) > 0.001) used[si.getComponent(i, k)] = 1;
+    used.forEach((u, idx) => {
+      if (!u) return;
+      let b = m.skeleton.bones[idx];
+      while (isDup(b)) b = b.parent;
+      weighted.add(b);
+    });
+  });
+  const memoW = new Map(), memoH = new Map(),
+    hasWeight = b => { if (!memoW.has(b)) memoW.set(b, weighted.has(b) || kids(b).some(hasWeight)); return memoW.get(b); },
+    hasHuman = b => { if (!memoH.has(b)) memoH.set(b, human.has(b) || kids(b).some(hasHuman)); return memoH.get(b); },
+    size = b => 1 + kids(b).reduce((s, c) => s + size(c), 0),
+    EXCL = /(^|[^a-z])ik([^a-z]|$)|ＩＫ|dummy|shadow|cancel|キャンセル|捩|ねじ|twist|roll|ctrl|control|helper|肩[pcＰＣ]|eye|目|瞳|眼|jaw|顎|tongue|舌|歯|tooth/i,
+    ok = b => b.isBone && !isDup(b) && !human.has(b) && !appendDst.has(b) && !EXCL.test(b.name) && hasWeight(b) && !hasHuman(b),
+    slots = ['head', 'neck', 'upperChest', 'chest', 'spine', 'hips'].map(k => bones[k]?.node).filter(Boolean),
+    // 揺れの付け根にできる親：体幹・頭の人型ボーン、またはその直下にある構造用の非人型ボーン（MMDの「下半身」など。IK・捩り・キャンセル用は除く）
+    nearHuman = b => { while (b && !human.has(b)) b = b.parent; return b; },
+    parentOk = p => slots.includes(p) || (p.isBone && !human.has(p) && hasHuman(p) && !EXCL.test(p.name) && slots.includes(nearHuman(p.parent))),
+    roots = [];
+  orig.traverse(b => {
+    if (ok(b) && b.parent && parentOk(b.parent)) roots.push(b);
+  });
+  if (!roots.length) return null;
+  const joints = [], treeBones = [], p = springPrefs();
+  const walk = b => { treeBones.push(b); kids(b).filter(ok).forEach(walk); };
+  roots.forEach(walk);
+  if (treeBones.length > 600) return null;   // 想定外に多い（全身の服など）場合は誤検出とみなして作らない
+  orig.updateWorldMatrix(true, true);
+  const manager = new VRMSpringBoneManager(), group = {colliders: [], name: 'auto'}, wScale = b => new THREE.Vector3().setFromMatrixScale(b.matrixWorld).x || 1;
+  for (const b of treeBones) {
+    const ks = kids(b).filter(ok).sort((x, y) => size(y) - size(x));
+    let child = ks[0] || null;
+    if (!child) {   // 末端：骨の向きに仮の“先端”を足す（長さ＝根元からの距離、最低3cm）
+      const len = Math.max(b.position.length(), 0.03 / wScale(b));
+      if (b.position.lengthSq() < 1e-18) continue;
+      const dirLocal = b.position.clone().normalize().applyQuaternion(b.quaternion.clone().invert());
+      child = new THREE.Object3D();
+      child.name = 'SpringTail';
+      child.visible = false;
+      child.position.copy(dirLocal).multiplyScalar(len);
+      b.add(child);
+    }
+    const joint = new VRMSpringBoneJoint(b, child, {stiffness: p.stiff, gravityPower: p.grav, dragForce: p.drag, hitRadius: p.hit}, [group]);
+    manager.addJoint(joint);
+    joints.push(joint);
+  }
+  orig.updateWorldMatrix(true, true);
+  // ---- 体の当たり判定（カプセル）。半径は身長に対する比率 ----
+  const H = bodyH, W = k => bones[k]?.node, colliders = [],
+    capsule = (a, b, frac) => {
+      const A = W(a), B = W(b);
+      if (!A || !B) return;
+      const tail = B.getWorldPosition(new THREE.Vector3()).applyMatrix4(new THREE.Matrix4().copy(A.matrixWorld).invert()),
+        col = new VRMSpringBoneCollider(new VRMSpringBoneColliderShapeCapsule({offset: new THREE.Vector3(), tail, radius: frac * H}));
+      col.visible = false;
+      col.userData.r0 = frac * H;
+      A.add(col);
+      colliders.push(col);
+    };
+  const trunk = ['hips', 'spine', 'chest', 'upperChest', 'neck', 'head'].filter(k => W(k));
+  for (let i = 0; i + 1 < trunk.length; i++) capsule(trunk[i], trunk[i + 1], trunk[i] === 'neck' ? 0.035 : trunk[i] === 'hips' ? 0.085 : 0.075);
+  for (const s of ['left', 'right']) {
+    capsule(s + 'UpperLeg', s + 'LowerLeg', 0.06);
+    capsule(s + 'LowerLeg', s + 'Foot', 0.042);
+    capsule(s + 'UpperArm', s + 'LowerArm', 0.035);
+    capsule(s + 'LowerArm', s + 'Hand', 0.03);
+  }
+  const headN = W('head');
+  if (headN) {   // 頭：頭ボーンから真上へ伸ばしたカプセル
+    const inv = new THREE.Matrix4().copy(headN.matrixWorld).invert(),
+      up = headN.getWorldPosition(new THREE.Vector3()).add(new THREE.Vector3(0, 0.1 * H, 0)).applyMatrix4(inv),
+      col = new VRMSpringBoneCollider(new VRMSpringBoneColliderShapeCapsule({offset: new THREE.Vector3(), tail: up, radius: 0.06 * H}));
+    col.visible = false;
+    col.userData.r0 = 0.06 * H;
+    headN.add(col);
+    colliders.push(col);
+  }
+  group.colliders = colliders;
+  manager.setInitState();
+  // 静止姿勢で揺れボーンの先端が当たり判定にめり込んでいたら、その当たり判定を縮める（髪や服が最初から押し出されないように）
+  const tmp = new THREE.Vector3(), pos = new THREE.Vector3();
+  for (const col of colliders) {
+    col.updateWorldMatrix(true, false);
+    let r = col.shape.radius;
+    for (const j of joints) {
+      j.child.getWorldPosition(pos);
+      const dist = col.shape.calculateCollision(col.matrixWorld, pos, p.hit, tmp);   // 表面までの距離（負＝めり込み）
+      if (dist < 0) r = Math.min(r, col.shape.radius + dist - 0.002);
+    }
+    col.shape.radius = Math.max(0, r);
+  }
+  group.colliders = colliders.filter(c => c.shape.radius >= 0.4 * c.userData.r0);   // 縮めすぎた当たり判定は使わない
+  return {manager, joints, group, colliders: group.colliders, roots: roots.map(r => r.name)};
+}
+
+/** FBX・素のGLBにスキンメッシュ（ボーン）があれば、書き出し・再読み込みなしで three-vrm の VRM オブジェクトを組み立てて vrm として扱う（VRMA/VMDモーションを適用できるようにする）。
+ *  元のモデルのメッシュ・材質・ボーンはそのまま使い、人型ボーンの対応表・正規化ボーン・表情（モーフ）だけを足す。
+ *  ボーンを自動で割り当てられない場合は表示のみ（元のまま）。成功したら true。 */
+async function attachAutoVrm(file) {
+  if (vrm || mmdMesh || !loadedObject) return false;
+  let skinned = false;
+  loadedObject.traverse(o => {
+    if (o.isSkinnedMesh) skinned = true;
+  });
+  if (!skinned) return false;
+  const orig = loadedObject, base = file.name.replace(/\.[^.]+$/, '');
+  try {
+    setStatus('ボーンを解析中…（モーション適用のためVRM化）');
+    await new Promise(r => setTimeout(r));
+    const {json, list} = sceneAsJson(orig), {map, err} = buildBoneMap(json);
+    if (err) {
+      setStatus(file.name + ' を表示中（モーション未対応：' + err + '　→「ボーン割り当て」ボタンで手動指定できます）');
+      return false;
+    }
+    const bones = {};
+    for (const [k, i] of Object.entries(map)) if (i != null && list[i]?.isObject3D) bones[k] = {node: list[i]};
+    // ---- 向き・単位：頭が+Y、左手が+X（＝+Z向き）、1=1m にそろえる。Z-up のFBX（横倒し）や−Z向き、cm・mm にも対応 ----
+    orig.position.set(0, 0, 0);
+    orig.updateMatrixWorld(true);
+    const inv = new THREE.Matrix4().copy(modelRoot.matrixWorld).invert(),
+      wpos = k => new THREE.Vector3().setFromMatrixPosition(bones[k].node.matrixWorld).applyMatrix4(inv),
+      AX = [new THREE.Vector3(1, 0, 0), new THREE.Vector3(0, 1, 0), new THREE.Vector3(0, 0, 1)],
+      snap = (v, skip) => {   // 最も近い座標軸（符号つき）を選ぶ
+        const c = [v.x, v.y, v.z];
+        let bi = -1, bv = 0;
+        for (let i = 0; i < 3; i++) if (i !== skip && Math.abs(c[i]) > Math.abs(bv)) { bv = c[i]; bi = i; }
+        return bi < 0 ? {i: 1, dir: AX[1].clone()} : {i: bi, dir: AX[bi].clone().multiplyScalar(Math.sign(bv) || 1)};
+      },
+      up = snap(wpos('head').sub(wpos('hips')), -1),
+      lat = bones.leftUpperArm && bones.rightUpperArm ? snap(wpos('leftUpperArm').sub(wpos('rightUpperArm')), up.i) : snap(new THREE.Vector3(1, 0, 0), up.i),
+      rot = new THREE.Quaternion().setFromRotationMatrix(new THREE.Matrix4().makeBasis(lat.dir, up.dir, new THREE.Vector3().crossVectors(lat.dir, up.dir)).invert()),
+      foot = bones.leftFoot ? 'leftFoot' : bones.rightFoot ? 'rightFoot' : null,
+      bodyH = foot ? Math.abs(wpos('head').sub(wpos(foot)).dot(up.dir)) / 0.88 : new THREE.Box3().setFromObject(orig).getSize(new THREE.Vector3()).length() / 1.7,
+      unitScale = bodyH > 4 || bodyH < 0.4 ? Math.pow(10, Math.round(Math.log10(1.6 / Math.max(bodyH, 1e-6)))) : 1,
+      rotated = !rot.equals(new THREE.Quaternion());
+    // 構造：scene（原点・等倍）→ wrapper（拡縮・回転）→ 元のモデル。正規化ボーンは scene の直下（three-vrm の標準と同じ）
+    const wrapper = new THREE.Group(), scene = new THREE.Group();
+    wrapper.name = 'VrmRootFix';
+    scene.name = 'AutoVrmScene';
+    wrapper.scale.setScalar(unitScale);
+    wrapper.quaternion.copy(rot);
+    modelRoot.remove(orig);
+    wrapper.add(orig);
+    scene.add(wrapper);
+    scene.updateMatrixWorld(true);
+    // ---- Aポーズ → Tポーズ：VRMAはTポーズからの回転量で作られているので、Aポーズのままだと腕の位置がずれる。腕を水平（左=+X・右=−X）にそろえてから正規化ボーンを作る ----
+    const nodeWorldPos = n => new THREE.Vector3().setFromMatrixPosition(n.matrixWorld),
+      aimBone = (bone, tip, dir) => {   // bone を回して、bone→tip の向きを dir（ワールド）に合わせる
+        const v = nodeWorldPos(tip).sub(nodeWorldPos(bone)).normalize();
+        if (!isFinite(v.x) || v.lengthSq() < 0.5) return;
+        const q = new THREE.Quaternion().setFromUnitVectors(v, dir), bq = bone.getWorldQuaternion(new THREE.Quaternion()), pq = bone.parent.getWorldQuaternion(new THREE.Quaternion());
+        bone.quaternion.copy(pq.invert().multiply(q.multiply(bq)));
+        scene.updateMatrixWorld(true);
+      };
+    let tPosed = 0;
+    for (const side of ['left', 'right']) {
+      const dir = new THREE.Vector3(side === 'left' ? 1 : -1, 0, 0), ua = bones[side + 'UpperArm']?.node, la = bones[side + 'LowerArm']?.node, ha = bones[side + 'Hand']?.node;
+      if (!ua || !la || !ha) continue;
+      const cur = nodeWorldPos(la).sub(nodeWorldPos(ua)).normalize();
+      if (cur.angleTo(dir) < 8 * Math.PI / 180) continue;   // すでにほぼTポーズ
+      aimBone(ua, la, dir);
+      aimBone(la, ha, dir);
+      const fingerRef = ['MiddleProximal', 'IndexProximal', 'RingProximal'].map(k => bones[side + k]?.node).find(Boolean);
+      if (fingerRef) aimBone(ha, fingerRef, dir);
+      tPosed++;
+    }
+    const humanoid = new VRMHumanoid(bones);
+    scene.add(humanoid.normalizedHumanBonesRoot);
+    // ---- 表情：モーフ名から VRM のプリセット（まばたき・口・感情）に割り当て、残りのモーフはそのまま名前つきの表情として登録 ----
+    const expressionManager = new VRMExpressionManager(), presetBinds = {}, customBinds = new Map();
+    orig.traverse(mesh => {
+      if (!mesh.isMesh || !mesh.morphTargetDictionary) return;
+      for (const [mn, idx] of Object.entries(mesh.morphTargetDictionary)) {
+        const key = mn.normalize('NFKC').toLowerCase().trim(), hit = Object.keys(VRM_EXPR_RULES).find(e => VRM_EXPR_RULES[e].test(key)),
+          bind = new VRMExpressionMorphTargetBind({primitives: [mesh], index: idx, weight: 1});
+        if (hit) {
+          // VRChat系は「あ」と「vrc.v_aa」など同じ形のモーフが二重にある。両方当てると効果が2倍になるので、同一データは1つだけ使う
+          const arr = mesh.geometry.morphAttributes.position?.[idx]?.array;
+          let fp = 0;
+          if (arr) for (let i = 0; i < arr.length; i++) fp = (Math.imul(fp, 31) + Math.round(arr[i] * 1e5)) | 0;
+          const fkey = hit + '|' + mesh.uuid + '|' + fp, seen = (presetBinds.__fp ||= new Set());
+          if (arr && seen.has(fkey)) continue;
+          seen.add(fkey);
+          (presetBinds[hit] ||= []).push(bind);
+        } else (customBinds.get(mn) || customBinds.set(mn, []).get(mn)).push(bind);
+      }
+    });
+    const addExpression = (name, binds) => {
+      const ex = new VRMExpression(name);
+      binds.forEach(b => ex.addBind(b));
+      expressionManager.registerExpression(ex);
+      scene.add(ex);   // アニメーションのトラックが名前で探せるようにシーンに置く（three-vrm の標準と同じ）
+    };
+    for (const [name, binds] of Object.entries(presetBinds)) if (name !== '__fp') addExpression(name, binds);
+    for (const [name, binds] of customBinds) if (!presetBinds[name] && name !== '__fp') addExpression(name, binds);
+    const newVrm = new VRM({scene, meta: {metaVersion: '1', name: base, authors: ['auto']}, humanoid, expressionManager});
+    // ---- MMD由来モデル：脚のスキンが「足D・ひざD・足首D・足先EX」に付いていて、本体の足ボーンの回転をそのまま受け取る（付与）。FBXでは付与が失われるので、毎フレーム写す ----
+    const findBone = name => {
+        let r = null;
+        orig.traverse(o => {
+          if (!r && o.isBone && o.name === name) r = o;   // 同名の複製がある場合は最も外側（本物の階層）
+        });
+        return r;
+      },
+      appends = [];
+    for (const side of ['left', 'right'])
+      for (const slot of ['UpperLeg', 'LowerLeg', 'Foot', 'Toes']) {
+        const src = bones[side + slot]?.node, m = src && /^(.*?)([._\- ]?[LRlr])$/.exec(src.name);
+        if (!m) continue;
+        const dst = findBone(slot === 'Toes' ? '足先EX' + m[2] : m[1] + 'D' + m[2]);
+        if (dst && dst !== src) appends.push({src, dst, srcRestInv: src.quaternion.clone().invert(), dstRest: dst.quaternion.clone()});
+      }
+    if (appends.length) {
+      const baseUpdate = newVrm.update.bind(newVrm);
+      newVrm.update = dt => {
+        baseUpdate(dt);
+        for (const a of appends) a.dst.quaternion.copy(a.src.quaternion).multiply(a.srcRestInv).multiply(a.dstRest);
+      };
+    }
+    // ---- 揺れもの（スプリング）：「FBXも含める」ONのとき、髪・しっぽ・耳などを推定して後付け ----
+    let spring = null;
+    if (true) {
+      try {
+        spring = buildAutoSpring({orig, bones, appendDst: new Set(appends.map(a => a.dst)), bodyH: bodyH * unitScale});
+      } catch (e) {
+        console.warn('buildAutoSpring', e);
+      }
+    }
+    if (spring) newVrm.springBoneManager = spring.manager;   // 物理の切替（applyVrmPhysics）は読み込み後にこの管理を使う
+    autoSpring = spring;
+    autoVrmOrig = orig;
+    vrm = newVrm;
+    loadedObject = scene;
+    modelRoot.add(scene);
+    fitObjectToView(scene);
+    const fingerSlots = Object.keys(map).filter(k => /(Thumb|Index|Middle|Ring|Little)/.test(k)).length,
+      handKids = (json.nodes[map.leftHand]?.children || []).map(c => json.nodes[c].name);
+    const spInfo = document.getElementById('spInfo');
+    if (spInfo) spInfo.textContent = spring ? '検出：' + spring.roots.length + '系統・' + spring.joints.length + '関節（' + spring.roots.slice(0, 6).join('・') + (spring.roots.length > 6 ? '…' : '') + '）／当たり判定 ' + spring.colliders.length + '個' : '検出なし';
+    console.info('autoVrm', {bodyH, unitScale, rotated, spring: spring?.roots, appends: appends.map(a => a.src.name + '→' + a.dst.name), expressions: expressionManager.expressions.length,
+      map: Object.fromEntries(Object.entries(map).map(([k, v]) => [k, json.nodes[v].name]))});
+    setStatus(file.name + ' を表示中（ボーンを自動でVRM化：指 ' + fingerSlots + '/30・表情 ' + expressionManager.expressions.length + (unitScale !== 1 ? '・単位×' + unitScale : '') + (rotated ? '・向き補正' : '') + (tPosed ? '・Tポーズ化' : '') +
+      (appends.length ? '・付与' + appends.length : '') + (spring ? '・揺れ' + spring.joints.length + '関節' : '') + (fingerSlots < 30 ? '　手の直下：' + (handKids.slice(0, 6).join(', ') || '(なし)') : '') + '）');
+    return true;
+  } catch (e) {
+    console.warn('attachAutoVrm', e);
+    if (orig.parent !== modelRoot) {   // 途中で失敗したら元の表示に戻す
+      orig.removeFromParent();
+      modelRoot.add(orig);
+      fitObjectToView(orig);
+    }
+    vrm = null;
+    autoVrmOrig = null;
+    loadedObject = orig;
+    setStatus(file.name + ' を表示中（モーション未対応：VRM化に失敗 ' + (e?.message || e) + '）');
+    return false;
+  }
+}
+
+// ===== /取り込み =====
+// ===== モデル読み込み(形式を意識しない): VRM/GLB → そのまま、それ以外 → ボーンを解析して自動でVRM化 =====
+const modelRoot=new THREE.Group();scene.add(modelRoot);
+let loadedObject=null,mmdMesh=null,autoSpring=null,autoVrmOrig=null,loadToken=0,objectUrls=[];
+const setStatus=s=>{const e=$('st');if(e)e.textContent=s};
+const fitObjectToView=o=>fitAvatar(o);
+const MODEL_RE=/\.(pmx|pmd|fbx|obj)$/i;
+function clearModel(){
+  if(vrm){vrm.scene.removeFromParent();try{VRMUtils.deepDispose(vrm.scene)}catch{}}
+  if(loadedObject&&loadedObject!==vrm?.scene){loadedObject.removeFromParent()}
+  vrm=null;other=null;loadedObject=null;mmdMesh=null;autoSpring=null;autoVrmOrig=null;
+  objectUrls.splice(0).forEach(u=>URL.revokeObjectURL(u));
+  modelRoot.clear();
+}
+async function loadModelFiles(files,persist=true){
+  files=[...files];if(!files.length)return;
+  const mt=++loadToken;
+  clearModel();setStatus('読み込み中…');
+  try{
+    let main=files.find(f=>/\.(vrm|glb|gltf|zip)$/i.test(f.name))||files.find(f=>MODEL_RE.test(f.name))||files[0];
+    const ext=main.name.split('.').pop().toLowerCase();
+    let obj,isVrmFile=false;
+    if(['vrm','glb','gltf'].includes(ext)){
+      const ld=new GLTFLoader();ld.register(p=>new VRMLoaderPlugin(p));
+      const u=URL.createObjectURL(main);objectUrls.push(u);
+      const g=await ld.loadAsync(u);
+      if(g.userData.vrm){vrm=g.userData.vrm;VRMUtils.rotateVRM0(vrm);obj=vrm.scene;isVrmFile=true}
+      else obj=g.scene;
+    }else{
+      const arc=new Map();
+      if(ext==='zip'){
+        for(const [path,data] of Object.entries(unzipSync(new Uint8Array(await main.arrayBuffer())))){
+          if(path.endsWith('/'))continue;const n=zipName(path).split(/[\\/]/).pop();if(n)arc.set(n.toLowerCase(),new File([data],n));
+        }
+      }else for(const f of files)arc.set(f.name.toLowerCase(),f);
+      const keys=[...arc.keys()];
+      for(let n=0;n<keys.length;n++){
+        if(n%2===0){setStatus('テクスチャ準備中… '+n+'/'+keys.length);await new Promise(r=>setTimeout(r))}
+        arc.set(keys[n],await shrinkImg(arc.get(keys[n])));
+      }
+      const model=[...arc.values()].find(f=>MODEL_RE.test(f.name));
+      if(!model)throw new Error('PMX/PMD/FBX/OBJが見つかりません');
+      const mgr=new THREE.LoadingManager();
+      mgr.setURLModifier(url=>{
+        let raw;try{raw=decodeURIComponent(url.split(/[\\/]/).pop().split('?')[0])}catch{raw=url.split(/[\\/]/).pop()}
+        const f=arc.get(raw.toLowerCase());if(f){const u=URL.createObjectURL(f);objectUrls.push(u);return u}return url;
+      });
+      const mext=model.name.split('.').pop().toLowerCase();
+      const mu=URL.createObjectURL(model)+'#.'+mext;objectUrls.push(mu);
+      if(mext==='fbx'){   // 4頂点以上の面の割り方をモーフ側と揃える(表情が壊れるのを防ぐ)
+        const orig=THREE.ShapeUtils.triangulateShape;
+        THREE.ShapeUtils.triangulateShape=c=>Array.from({length:Math.max(0,c.length-2)},(_,i)=>[0,i+1,i+2]);
+        try{obj=await new FBXLoader(mgr).loadAsync(mu)}finally{THREE.ShapeUtils.triangulateShape=orig}
+      }else if(mext==='obj'){
+        const ol=new OBJLoader(mgr),mtl=[...arc.values()].find(f=>/\.mtl$/i.test(f.name));
+        if(mtl){const u=URL.createObjectURL(mtl);objectUrls.push(u);ol.setMaterials(await new MTLLoader(mgr).loadAsync(u))}
+        obj=await ol.loadAsync(mu);
+      }else obj=await new MMDLoader(mgr).loadAsync(mu);   // 物理・IKは使わず、ボーンだけ自動VRM化で動かす
+    }
+    if(mt!==loadToken)return;   // 読み込み中に別のモデルが選ばれた
+    obj.traverse(o=>{if(o.isMesh)o.frustumCulled=false});   // 顔・頭が消える問題の対策
+    loadedObject=obj;modelRoot.add(obj);fitAvatar(obj);
+    if(!isVrmFile)await attachAutoVrm(main);   // 成功すると vrm / loadedObject が差し替わる
+    if(mt!==loadToken)return;
+    if(vrm){
+      vrm.scene.userData.baseY=vrm.scene.rotation.y;relaxPose(vrm);
+      vrm.lookAt&&(vrm.lookAt.target=lookObj);
+      fitAvatar(loadedObject);
+    }else{
+      other=obj;
+      Bus.emit('error','ボーンを人型に対応づけできず、表示のみです(表情・口パク・動作なし)');
+    }
+    $('hint').style.display='none';
+    if(vrm&&!isVrmFile)setStatus(main.name+' を自動でVRM化しました');else setStatus('');
+    if(persist)saveLastModel(main,files);
+  }catch(err){console.error(err);setStatus('');Bus.emit('error','モデルの読み込みに失敗: '+(err.message||err))}
+}
+$('vrmFile').addEventListener('change',e=>{const fs=[...e.target.files];e.target.value='';loadModelFiles(fs)});
+// ---- 前回のモデルを自動で開く(IndexedDB)。iPhoneで毎回ファイルを選び直さなくてよい ----
+async function saveLastModel(main,files){
+  try{
+    const list=files.length>1?files:[main],db=await idb();
+    await new Promise((res,rej)=>{const tx=db.transaction('m','readwrite');tx.objectStore('m').put(list.map(f=>({name:f.name,type:f.type,blob:f.slice(0,f.size,f.type)})),'last');tx.oncomplete=res;tx.onerror=()=>rej(tx.error)});
+  }catch(e){console.warn('モデルの保存に失敗',e)}
+}
+async function restoreLastModel(){
+  try{
+    const db=await idb(),v=await new Promise((res,rej)=>{const q=db.transaction('m').objectStore('m').get('last');q.onsuccess=()=>res(q.result);q.onerror=()=>rej(q.error)});
+    if(v?.length)await loadModelFiles(v.map(o=>new File([o.blob],o.name,{type:o.type})),false);
+  }catch(e){console.warn('前回モデルの復帰に失敗',e)}
+}
+for(const [n,l] of [['wave','手を振る'],['bow','お辞儀'],['think','考える'],['turn','振り向く'],['nod','頷く'],['shake','首振り']]){
+  const b=document.createElement('button');b.type='button';b.textContent=l;
+  b.addEventListener('click',()=>{gest.name=n;gest.t=0});$('tools').appendChild(b);
+}
+let dbgT=0;
+const clock=new THREE.Clock();let blinkT=2,blinkP=-1,wanderT=1;
+const wander={x:0,y:0,tx:0,ty:0},mouth={aa:0,ih:0,ou:0,ee:0,oh:0},VW=['aa','ih','ou','ee','oh'];let vowel='aa',vowelT=0;
+renderer.setAnimationLoop(()=>{
+  const dt=Math.min(clock.getDelta(),.1),t=clock.elapsedTime;
+  if(vrm){
+    const ex=vrm.expressionManager,h=vrm.humanoid,g=n=>h.getNormalizedBoneNode(n),fl=vrm.meta?.metaVersion==='0'?-1:1;
+    // 表情はゆっくり切り替える
+    for(const n of EMOS.slice(1)){const goal=(emo.goal[n]||0)*.75;emo.cur[n]=(emo.cur[n]??0)+(goal-(emo.cur[n]??0))*Math.min(1,dt*4);ex.setValue(n,emo.cur[n])}
+    // 口: 実音量ならあ、仮の口パクなら母音を順に切り替える
+    const fake=Voice.speaking&&performance.now()<Voice.fakeUntil,lv=Voice.level();
+    vowelT-=dt;if(vowelT<0){vowel=VW[Math.floor(Math.random()*5)];vowelT=.09+Math.random()*.1}
+    for(const n of VW){
+      const goal=!Voice.speaking?0:fake?(n===vowel?.3+.25*Math.abs(Math.sin(t*14)):0):(n==='aa'?Math.min(1,lv*5):0);
+      mouth[n]+=(goal-mouth[n])*Math.min(1,dt*16);ex.setValue(n,mouth[n]);
+    }
+    // まばたき(たまに2回続けて)
+    blinkT-=dt;if(blinkT<0){blinkP=0;blinkT=Math.random()<.2?.25:2+Math.random()*3.5}
+    if(blinkP>=0){blinkP+=dt;ex.setValue('blink',Math.sin(Math.min(blinkP/.15,1)*Math.PI));if(blinkP>.15)blinkP=-1}
+    // 視線: カメラ付近をゆっくりさまよう
+    wanderT-=dt;if(wanderT<0){wanderT=.8+Math.random()*2.5;const r=Voice.speaking?.06:.18;wander.tx=(Math.random()-.5)*2*r;wander.ty=(Math.random()-.5)*2*r*.6}
+    wander.x+=(wander.tx-wander.x)*Math.min(1,dt*6);wander.y+=(wander.ty-wander.y)*Math.min(1,dt*6);
+    for(const n in gw){const on=gest.name===n&&gest.t<GD[n],goal=n==='turn'?(on?1:0):(on?Math.min(1,gest.t*3,(GD[n]-gest.t)*3):0);gw[n]+=(goal-gw[n])*Math.min(1,dt*(n==='turn'?3:10))}
+    lookObj.position.set(cam.position.x+wander.x,cam.position.y+wander.y+gw.think*.2,cam.position.z);
+    // 呼吸と腕のゆらぎ
+    const chest=g('chest')||g('spine');
+    const sp0=g('spine');if(sp0&&sp0!==chest)sp0.rotation.set(.2*gw.bow*fl,0,0);
+    if(chest)chest.rotation.set((Math.sin(t*1.5)*.012+.2*gw.bow)*fl,Math.sin(t*.5)*.015,Math.sin(t*.5)*.01*fl);
+    for(const [side,ph] of [['left',0],['right',1.7]]){
+      const U=g(side+'UpperArm'),L=g(side+'LowerArm'),wv=side==='right'?gw.wave:0,s=Math.sign(armZ[side])||1;
+      if(U)U.rotation.set(Math.sin(t*.9+ph)*.03*fl*(1-wv),0,armZ[side]*(1-wv)-s*.55*wv);   // 手を振るときは腕を上げる
+      if(L)L.rotation.set(0,elbowY[side]*(1-wv),-s*wv*(.9+.3*Math.sin(gest.t*14)));
+    }
+    // 頭: 目標へ近づける。話している間は少し揺れる
+    gest.t+=dt;const env=Math.max(0,1-gest.t/1.4),k=Math.min(1,dt*8),sp=Voice.speaking?1:0;
+    let tx=Math.sin(t*.7)*.02+sp*Math.sin(t*2.6)*.03,ty=Math.sin(t*.4)*.04+sp*Math.sin(t*1.7)*.03,tz=0;
+    if(gest.name==='nod')tx+=Math.sin(gest.t*8)*.2*env;
+    if(gest.name==='shake')ty+=Math.sin(gest.t*9)*.3*env;
+    if(gest.name==='tilt')tz=.18*Math.max(0,1-gest.t/4);
+    tx+=gw.bow*.2-gw.think*.12;tz+=.12*gw.think;
+    hp.x+=(tx-hp.x)*k;hp.y+=(ty-hp.y)*k;hp.z+=(tz-hp.z)*k;
+    g('head').rotation.set(hp.x*fl,hp.y,hp.z*fl);
+    vrm.scene.rotation.y=(vrm.scene.userData.baseY||0)+Math.PI*gw.turn;
+    dbgT-=dt;if(dbgT<0){dbgT=.2;$('dbg').textContent=`動作:${gest.name} ${gest.t.toFixed(1)}s  手${gw.wave.toFixed(2)} 礼${gw.bow.toFixed(2)} 考${gw.think.toFixed(2)} 向${gw.turn.toFixed(2)}`}
+    vrm.update(dt);
+  }
+  renderer.render(scene,cam);
+});
+
+addEventListener('error',e=>Bus.emit('error','実行エラー: '+(e.message||e)));
+addEventListener('unhandledrejection',e=>Bus.emit('error','実行エラー: '+(e.reason?.message||e.reason)));
+bubble('sys','APIキーとモデルを設定して話しかけてみてください');
+restoreLastModel();
+</script>
+</body>
+</html>
