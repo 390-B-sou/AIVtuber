@@ -353,10 +353,12 @@ function createWebLLMModule({ onProgress = () => {}, onLost = () => {} } = {}) {
    Reflex: 先に短い相づちを返す役(任意)。会話エンジン=熟考役。TTSモジュールは任意で stop() を持てる。LLMモジュールは任意で abort(tag) を持てる
    ModuleManager: type='llm'|'tts'|'asr'|'motion' のモジュール登録・接続。BrainRouter/ASRRouter/LLMSelectが選択を仲介
    視覚: Vision(記号の視覚。目の位置と視線から見えている物と変化を求め、vision:event と経験ログへ。LLMには【見えているもの】。画像の視覚は Vision.addSensor で将来足す)
+   脳の構成: Anatomy(名札)・Stem(脳幹=反射の入口 Stem.fire)・Thalamus(視床=LLMへ通す状態を選ぶ)。設計は design/brain_architecture_v0.1.md
    BrainExt: 返答JSONの任意項目を足す(camera・gazeが登録済み)　Targets: カメラ/視線を向けられる物の登録
    Backup.add: 各モジュールが自分のデータの書き出し/復元を登録　Motion.add: 動作モジュールの追加
    LLM能力フラグ: capabilities.{text,image,json,promptLevel,autoMemory} */
 const $=id=>document.getElementById(id);
+const APP_VERSION='v22';   // 版を上げたらここだけ更新する(右下の表示とLLMへの身体情報に使う)
 // 設定・記憶の保存。埋め込みプレビュー等でIndexedDBが拒否されても起動を止めない。
 const idbOpen=()=>new Promise((res,rej)=>{
   if(!('indexedDB' in window)){rej(new Error('IndexedDBが利用できません'));return}
@@ -491,7 +493,44 @@ function setLLMErrorDiagnostic(engine,error){
   el.textContent=`エンジン: ${engine}\n応答文字数: (応答なし)\nJSON解析: error\n先頭にJSON以外の文字: 判定不能\nエラー: ${String(error?.message||error).slice(0,500)}`;
 }
 const BrainExt=[];   // 脳の拡張点: {key, hint(), hintShort(), parse(生の値)→値|null, label(値)}。返答JSONに任意項目を足したいモジュールが登録する
-const BODY=()=>'\n\n【体について】あなたはVRMアバターの体を持っています(上のキャラ設定に体がないと書かれていても、この体で振る舞ってください)。使える動作: '+Motion.describe()+'。これ以外の動作を頼まれたら、まだできないと素直にキャラの口調で答え、近い動作で代用してください。感情と動作は発話の内容に合わせて選び、動作が不要なら none にしてください。ユーザーが画像を見せたときは、その画像を実際に見て、内容に触れながら答えてください。'+BrainExt.map(e=>e.hint?.()||'').join('');
+                    // state:true の項目は「いまの状態」(身体イメージ・視覚・出来事など)。視床が重要さで選んでから大脳(LLM)へ通す。base=基本の重要さ、changedAt()=最後に変わった時刻
+// ===== 脳の構成(名札): どのモジュールが脳のどこで、どの層か。設計は design/brain_architecture_v0.1.md =====
+// 層: cortex=大脳(LLM) / integrate=統合層(約1秒) / coord=協調層(毎フレーム) / stem=脳幹(即時の反射)
+const Anatomy=(()=>{const parts=[];return{add(id,part,layer,note=''){parts.push({id,part,layer,note})},list:()=>parts.slice(),
+  text(){const L={cortex:'大脳',integrate:'統合層',coord:'協調層',stem:'脳幹'};return Object.keys(L).map(k=>L[k]+': '+(parts.filter(p=>p.layer===k).map(p=>p.part+'('+p.id+')').join('、')||'—')).join('\n')}}})();
+// ===== 脳幹(反射): LLMも統合層も通さない割り込みの入口。Stem.fire(種類,{src,why}) の1か所から協調層へ直結する =====
+//   interrupt: 話しかけられた・新しい入力・マイク開始 → 声と動作の列を止める(Bus 'speech:stop')
+//   balance:   釣り合いが取れない姿勢が続いた → 待機ポーズへ(体が倒れないように)
+//   新しい反射は Stem.add(種類, 処理) で足す。発火すると Bus 'reflex:<種類>' が流れ、why があれば経験ログに残る
+const Stem=(()=>{
+  const RULES={interrupt:()=>Bus.emit('speech:stop'),balance:()=>{try{BodyAct.run({verb:'rest'})}catch{}}};
+  return {
+    fire(kind,d={}){Bus.emit('reflex:'+kind,d);if(d.why){try{Experience.note('ai','反射('+kind+'): '+d.why)}catch{}}try{RULES[kind]?.(d)}catch(e){console.warn('反射の失敗',kind,e)}},
+    add(kind,f){RULES[kind]=f},kinds:()=>Object.keys(RULES),
+  };
+})();
+// ===== 視床(注意の門番): 大脳(LLM)へ通す「いまの状態」を、重要さと枠で選ぶ。命令の説明(返答JSONの書き方)は常に通す =====
+// 重要さ = 基本の重要さ(base) + 最近変わったものほど高い(30秒で約1/3)。枠を超えたら短い版へ、それでも入らなければ省く
+const Thalamus=(()=>{
+  const BUDGET={0:2400,1:700};   // 状態に使う文字数の枠(0=通常 1=短縮)
+  let last={passed:[],shortened:[],dropped:[]};
+  function compose(level=0){
+    const short=level>=1,ins=BrainExt.filter(e=>!e.state).map(e=>(short?e.hintShort?.():e.hint?.())||'').join('');
+    const now=Date.now(),st=BrainExt.filter(e=>e.state).map(e=>{let full='',sh='';try{full=e.hint?.()||'';sh=e.hintShort?.()||''}catch{}
+      const ch=e.changedAt?.()||0,age=ch?(now-ch)/1000:1e9;return {e,full,sh,score:(e.base??.5)+Math.exp(-age/30)}}).filter(x=>x.full||x.sh).sort((a,b)=>b.score-a.score);
+    let budget=BUDGET[level]??BUDGET[0];const out=[];last={passed:[],shortened:[],dropped:[]};
+    for(const x of st){
+      const want=short?x.sh:x.full;
+      if(want&&want.length<=budget){out.push(want);budget-=want.length;last.passed.push(x.e.key)}
+      else if(!short&&x.sh&&x.sh.length+1<=budget){out.push('\n'+x.sh);budget-=x.sh.length+1;last.shortened.push(x.e.key)}
+      else last.dropped.push(x.e.key);
+    }
+    Board.set('attention',last.passed.concat(last.shortened).join(','),'thalamus');Bus.emit('thalamus:changed',last);
+    return ins+out.join('');
+  }
+  return {compose,last:()=>last,BUDGET};
+})();
+const BODY=()=>'\n\n【体について】あなたはVRMアバターの体を持っています(上のキャラ設定に体がないと書かれていても、この体で振る舞ってください)。使える動作: '+Motion.describe()+'。これ以外の動作を頼まれたら、まだできないと素直にキャラの口調で答え、近い動作で代用してください。感情と動作は発話の内容に合わせて選び、動作が不要なら none にしてください。ユーザーが画像を見せたときは、その画像を実際に見て、内容に触れながら答えてください。'+Thalamus.compose(0);
 let history=[];try{history=JSON.parse(store.get('hist','[]'))}catch{}
 let since=+store.get('since','0')||0;
 const speechOf=c=>{if(c.role==='user')return c.parts[0].text;const p=parseJsonObject(c.parts?.[0]?.text);return p.value?.speech??c.parts?.[0]?.text??''};
@@ -683,7 +722,7 @@ const Reflex=(()=>{
   }};
 })();
 Bus.on('user:input',async({text,image:img})=>{
-  Bus.emit('speech:stop');   // 話している途中に新しい入力 → 声を止める
+  Stem.fire('interrupt',{src:'input'});   // 話している途中に新しい入力 → 声を止める(脳幹の反射)
   Board.set('heard',text,'input');
   if(pending){
     if($('busyPolicy').value==='replace'){   // 前の生成を打ち切り、前の発言とつなげて1つの発言として扱う
@@ -704,7 +743,7 @@ Bus.on('user:input',async({text,image:img})=>{
   const sys=level===2
     ?$('persona').value.slice(0,80)+`\nJSONだけ返す。形式: {"speech":"1文","emotions":{${emotionExample}},"gesture":"none"}`
     :level===1
-    ?$('persona').value.slice(0,200)+'\n使える動作: '+Motion.names().join(', ')+'。'+BrainExt.map(e=>e.hintShort?.()||'').join('')+(mem?'\n記憶: '+mem.slice(0,250):'')
+    ?$('persona').value.slice(0,200)+'\n使える動作: '+Motion.names().join(', ')+'。'+Thalamus.compose(1)+(mem?'\n記憶: '+mem.slice(0,250):'')
       +`\nJSONオブジェクトだけを返す(前置き・コードフェンス不要)。感情は0.0〜1.0の割合で混ぜてよい。形式: {"speech":"返事(1〜2文)","emotions":{${emotionExample}},"gesture":"none"}。体を動かすと言うときは必ず body も書く(例 "body":{"right":"down"})。書かないと体は動かない`
     :$('persona').value+BODY()+(mem?`\n\n【これまでの記憶】\n${mem}`:'')+`\n\n感情は発話に合わせて、複数を混ぜて割合で表してください(例: うれしいけど少し照れる→happy 0.6, relaxed 0.3)。各感情の値は0.0〜1.0の数値です。必ずJSONオブジェクトだけを返し、前置き・コードフェンス・説明文は付けないでください。形式例: {"speech":"こんにちは","emotions":{${emotionExample}},"gesture":"none"}。体を動かすときの例: {"speech":"右手を下ろすね","emotions":{${emotionExample}},"gesture":"none","body":{"right":"down"}}。「上げた・下ろした・戻した・しゃがんだ」など体を動かすと言うときは、必ず body を書いてください(書かないと体は動かず、言葉と体が食い違います)。gestureは次のいずれか1つ: ${Motion.names().join(', ')}。`;
   try{
@@ -925,7 +964,7 @@ const Listener=(()=>{
         if(ctx.state!=='running')return;
         an.getByteTimeDomainData(buf);let sum=0;for(const v of buf){const x=(v-128)/128;sum+=x*x}
         const ev=vadStep(st,Math.sqrt(sum/buf.length),performance.now(),Voice.speaking);
-        if(ev==='onset'){Board.set('userSpeaking',true,'listener');Bus.emit('listener:onset',{ai:Voice.speaking});if(Voice.speaking)Bus.emit('speech:stop')}
+        if(ev==='onset'){Board.set('userSpeaking',true,'listener');Bus.emit('listener:onset',{ai:Voice.speaking});if(Voice.speaking)Stem.fire('interrupt',{src:'listener'})}
         else if(ev==='end'){Board.set('userSpeaking',false,'listener');Bus.emit('listener:end')}
       },50);
       Board.set('listening',true,'listener');return true;
@@ -959,7 +998,7 @@ async function micToggle(){
   let stream;
   try{stream=await navigator.mediaDevices.getUserMedia({audio:true})}
   catch(e){ctx.close().catch(()=>{});Bus.emit('error','マイクを使えません(許可と、https で開いているかを確認してください): '+(e.message||e));return}
-  Bus.emit('speech:stop');   // 録音を始めたら、AIの声(VOICEVOXも含む)を止める
+  Stem.fire('interrupt',{src:'mic'});   // 録音を始めたら、AIの声(VOICEVOXも含む)を止める(脳幹の反射)
   let rec;
   try{
     const mime=['audio/webm;codecs=opus','audio/mp4','audio/webm'].find(m=>MediaRecorder.isTypeSupported(m));
@@ -1500,7 +1539,7 @@ const Experience=(()=>{
   });
   const recent=(n=5)=>log.slice(-n);
   const lines=n=>recent(n).map(x=>ago(x.t)+' '+x.text);
-  BrainExt.push({key:'exp',   // 返答には何も足さない。プロンプトに「最近の出来事」を返すだけ
+  BrainExt.push({key:'exp',state:true,base:.5,changedAt:()=>log[log.length-1]?.t||0,   // 返答には何も足さない。プロンプトに「最近の出来事」を返すだけ(視床が選ぶ)
     parse:()=>null,
     hint:()=>log.length?'\n\n【最近の出来事】あなたの周りで最近起きたことです(古い順)。自分の操作がうまくいったか、勝手に変わったものがあるかの手がかりにしてください。\n'+lines(5).map(l=>'- '+l).join('\n'):'',
     hintShort:()=>log.length?'最近の出来事: '+lines(3).join(' / ')+'。':'',
@@ -2795,7 +2834,7 @@ const VERBS={take:'取る',reach:'手を伸ばす',putback:'元の場所へ戻�
 function createBodyAction(cx){
   const {THREE,getVrm,image,emit=()=>{}}=cx,V=THREE.Vector3,Q=THREE.Quaternion,UP=new V(0,1,0);
   const now=cx.now||(()=>Date.now()),fl=()=>cx.fl?cx.fl():1;
-  const S={act:null,hold:null,w:{L:0,R:0},mix:0,grip:0,yawW:0,leanW:0,yaw:0,lean:0,counter:0,fwd:1,fwdId:null,failAt:null,
+  const S={act:null,hold:null,w:{L:0,R:0},mix:0,grip:0,yawW:0,leanW:0,yaw:0,lean:0,counter:0,fwd:1,fwdId:null,failAt:null,strainT:0,
     pose:{goal:{left:null,right:null},crouch:0,lean:0,turn:0},cr:0,ul:0,ut:0,hp:{left:null,right:null},hipOff:null,hipSet:null,legBase:null,swing:new V(),swingV:new V(),prevP:null,hand:'right',fb:new Map(),meas:0,dim:null,vrmId:null,lastCom:0,comF:0};
   const SIDES={left:'L',right:'R'};
 
@@ -2998,6 +3037,10 @@ function createBodyAction(cx){
     const err=Math.abs(cm.front)<.003?0:cm.front-Math.sign(cm.front)*.003;   // 3mm以下は誤差として放っておく
     const eng=S.w.L>.05||S.w.R>.05||S.hold||S.cr>.02||Math.abs(S.ul)>.01;   // 釣り合いを取る必要があるとき
     S.counter=clampN(S.counter-(err*(eng?1:0))*Math.min(1,dt*6)*4,-.35,.35);
+    // 倒れそう: 補正が上限に張り付いたまま重心が4cm以上ずれている状態が2秒続いたら知らせる(脳幹が待機ポーズへ戻す)
+    if(S.strainT<0)S.strainT+=dt;   // 知らせた後の5秒は待つ
+    else S.strainT=Math.abs(S.counter)>.345&&Math.abs(cm.front)>.04&&!S.act?S.strainT+dt:0;
+    if(S.strainT>2){S.strainT=-5;emit('body:strain',{why:'釣り合いが取れない姿勢(重心が'+(cm.front*100).toFixed(0)+'cmずれた)が続いたので、待機ポーズに戻った'})}
     if(!eng)S.counter+=(0-S.counter)*k;
     if(S.meas<=0){S.meas=.1;sync(false)}
   }
@@ -3214,10 +3257,17 @@ BrainExt.push({key:'body',
     return {verb,target:verb==='take'||verb==='reach'?target:'',hand,pose};
   },
   label:v=>'身体: '+[v.verb?v.verb+(v.target?' '+v.target:''):'',v.pose?poseLabel(v.pose):''].filter(Boolean).join(' / '),
-  hint:()=>' 身体操作: 返答JSONの任意項目 body で、自分の手で物を扱えます。形式 {"verb":"take","target":"物のid"}(手を指定するなら "hand":"right"|"left")。verb: take=取る / putback=持っている物を元の場所へ戻す / reach=手を伸ばす(伸ばしたまま保つ。持っている物を target にすると、持ったまま前へ差し出す) / rest=待機ポーズに戻る。姿勢も同じ body に書けます(verb と一緒でも、姿勢だけでも可): "right"/"left"=手の行き先("front"前へ差し出す/"up"上へ掲げる/"side"横へ広げる/"chest"胸の前/"forward_up"斜め上/"low"前の下の方/"down"楽に下ろす/物のid/{"f":前,"u":上,"o":外}を腕の長さの割合-1〜1で)、"crouch"=しゃがむ深さ0〜1(0で立つ)、"lean"=上体の傾き(度、前が+)、"turn"=体の向き(度、左が+)。例 {"right":"up","crouch":0.5}。決まった待機の形はなく、姿勢は次の指示まで保たれます。自分の気持ちや話に合わせて自由に体を動かしてください。床の物は、しゃがんでから手を伸ばします。腕や重心の細かい計算は体の動作モジュールが自分で行い、終わると結果が下の【身体イメージ】に載ります(読み取り専用で、あなたは書き換えられません)。届かない物は「届かない」と報告されます。操作のあとの言葉は、報告の内容に合わせてください。\n'+BodyImage.reader.text(),
-  hintShort:()=>'身体操作は body:{"verb":"take|putback|reach|rest","target":"id"} / 姿勢 body:{"right":"front|up|side|chest|down|id","left":…,"crouch":0〜1,"lean":度,"turn":度}(保持される)。'+BodyImage.reader.text().replace(/\n/g,' '),
+  hint:()=>' 身体操作: 返答JSONの任意項目 body で、自分の手で物を扱えます。形式 {"verb":"take","target":"物のid"}(手を指定するなら "hand":"right"|"left")。verb: take=取る / putback=持っている物を元の場所へ戻す / reach=手を伸ばす(伸ばしたまま保つ。持っている物を target にすると、持ったまま前へ差し出す) / rest=待機ポーズに戻る。姿勢も同じ body に書けます(verb と一緒でも、姿勢だけでも可): "right"/"left"=手の行き先("front"前へ差し出す/"up"上へ掲げる/"side"横へ広げる/"chest"胸の前/"forward_up"斜め上/"low"前の下の方/"down"楽に下ろす/物のid/{"f":前,"u":上,"o":外}を腕の長さの割合-1〜1で)、"crouch"=しゃがむ深さ0〜1(0で立つ)、"lean"=上体の傾き(度、前が+)、"turn"=体の向き(度、左が+)。例 {"right":"up","crouch":0.5}。決まった待機の形はなく、姿勢は次の指示まで保たれます。自分の気持ちや話に合わせて自由に体を動かしてください。床の物は、しゃがんでから手を伸ばします。腕や重心の細かい計算は体の動作モジュールが自分で行い、終わると結果が下の【身体イメージ】に載ります(読み取り専用で、あなたは書き換えられません)。届かない物は「届かない」と報告されます。操作のあとの言葉は、報告の内容に合わせてください。いまの体の様子は【身体イメージ】に載ります。',
+  hintShort:()=>'身体操作は body:{"verb":"take|putback|reach|rest","target":"id"} / 姿勢 body:{"right":"front|up|side|chest|down|id","left":…,"crouch":0〜1,"lean":度,"turn":度}(保持される)。',
 });
 Bus.on('brain:out',o=>{if(!o.body)return;if(o.body.pose)BodyAct.pose(o.body.pose);if(o.body.verb)BodyAct.run(o.body)});
+// 身体イメージ(状態): 視床を通って大脳へ。体のソフトの版も添える
+BrainExt.push({key:'bodyimg',state:true,base:.9,changedAt:()=>BodyImage.reader.get().last?.t||0,parse:()=>null,
+  hint:()=>{const t=BodyImage.reader.text();return t?'\n\n'+t+'\n体のソフトの版: aivtuber_chat '+APP_VERSION:''},
+  hintShort:()=>{const t=BodyImage.reader.text();return t?t.replace(/\n/g,' ')+' (版 '+APP_VERSION+')':''},
+});
+// 脳幹へ: 釣り合いが取れない姿勢が続いたら、待機ポーズへ戻る反射
+Bus.on('body:strain',d=>Stem.fire('balance',{src:'body',why:d.why}));
 // 言ったのに動いていない: 返事が体を動かすと言っているのに body が無いとき、経験ログと画面に残す(次の返事でAIが気づいてやり直せる。API消費なし)
 const SAY_MOVE=/(上げ|あげ|挙げ|下ろ|おろ|戻し|もどし|戻す|しゃが|かが[んめ]|立ち上が|立った|立つね|掲げ|伸ばし|のばし|差し出|広げ|構え)/;
 Bus.on('brain:out',o=>{
@@ -3256,7 +3306,7 @@ const Vision=(()=>{
   const core=createVision({THREE,eye,sources:[items],reach});
   let on=store.get('vision','1')!=='0';
   setInterval(()=>{if(!on||!vrm)return;for(const e of core.step()){Bus.emit('vision:event',e)}Board.set('vision',core.seen().map(r=>r.id).join(','),'vision');Bus.emit('vision:changed')},250);
-  BrainExt.push({key:'vision',   // 返答には何も足さない。プロンプトに【見えているもの】を返すだけ
+  BrainExt.push({key:'vision',state:true,base:.8,changedAt:()=>core.events().slice(-1)[0]?.t||0,   // 返答には何も足さない。プロンプトに【見えているもの】を返すだけ(視床が選ぶ)
     parse:()=>null,
     hint:()=>on&&vrm?'\n\n'+core.text():'',
     hintShort:()=>on&&vrm?core.text().replace(/\n/g,' ').replace(/^【見えているもの】\([^)]*\)/,'見えている物:')+'。':'',
@@ -3271,7 +3321,17 @@ Bus.on('vision:event',e=>Experience.see?.(e));
   $('visionOn').checked=Vision.on;$('visionOn').addEventListener('change',()=>{Vision.on=$('visionOn').checked;show()});
   const show=()=>{$('visionImg').textContent=Vision.on?(vrm?Vision.text():'(体を読み込むと、見えている物が表示されます)'):'(視覚はOFF)'};
   Bus.on('vision:changed',show);show();
+  const th=document.createElement('div');th.style.cssText='margin-top:4px;color:var(--dim)';box.appendChild(th);
+  const JP={bodyimg:'身体イメージ',vision:'見えているもの',exp:'最近の出来事'},nm=a=>a.map(k=>JP[k]||k).join('・')||'なし';
+  Bus.on('thalamus:changed',l=>{th.textContent='視床(前回LLMへ通した状態): '+nm(l.passed)+(l.shortened.length?' / 短縮: '+nm(l.shortened):'')+(l.dropped.length?' / 省略: '+nm(l.dropped):'')});
+  const an=document.createElement('details');an.innerHTML='<summary>脳の構成</summary><pre style="white-space:pre-wrap;margin:2px 0"></pre>';box.appendChild(an);
+  an.addEventListener('toggle',()=>{an.querySelector('pre').textContent=Anatomy.text()});
 })();
+// 名札: 今のモジュールを脳の部位と層に当てはめる(動きは変えない。設計メモ参照)
+for(const [id,part,layer] of [['BrainRouter','大脳(熟考)','cortex'],['Reflex','大脳(相づち)','cortex'],['Thalamus','視床','integrate'],['Experience','海馬・因果(記録)','integrate'],
+  ['BodyImage','自他境界(身体イメージ)','integrate'],['Board','統合の作業場(黒板)','integrate'],['Vision','後頭葉(視覚)','coord'],['Body','小脳(表情・視線・動作の束ね)','coord'],
+  ['Motion','小脳(動作)','coord'],['Sequencer','小脳(動作の列)','coord'],['BodyAct','小脳(身体操作・釣り合い)','coord'],['Gaze','小脳(視線)','coord'],
+  ['Speech','言語野(声)','coord'],['Listener','言語野(聞き役)','coord'],['ASR','言語野(認識)','coord'],['Stem','脳幹(反射)','stem']])Anatomy.add(id,part,layer);
 
 renderer.setAnimationLoop(()=>{
   const dt=Math.min(clock.getDelta(),.1),t=clock.elapsedTime;
@@ -3290,8 +3350,9 @@ bubble('sys','APIキーとモデルを設定して話しかけてみてくださ
 $('autoRestore').checked=store.get('autoRestore','1')!=='0';
 $('autoRestore').addEventListener('change',()=>store.set('autoRestore',$('autoRestore').checked?'1':'0'));
 if($('autoRestore').checked)restoreLastModel();
-window.AIV={Bus,Board,ModuleManager,BrainRouter,Speech,Reflex,Listener,BodyAct,BodyImage:BodyImage.reader,BrainExt,World,Vision};   // 実験用: コンソールから AIV.Board.set('confidence',.3) などを試せる
+window.AIV={Bus,Board,ModuleManager,BrainRouter,Speech,Reflex,Listener,BodyAct,BodyImage:BodyImage.reader,BrainExt,World,Vision,Stem,Thalamus,Anatomy,APP_VERSION};
+$('appVer').textContent='aivtuber_chat '+APP_VERSION;   // 実験用: コンソールから AIV.Board.set('confidence',.3) などを試せる
 </script>
-<div id="appVer" style="position:fixed;right:6px;bottom:4px;font-size:11px;color:#8a93a8;opacity:.75;pointer-events:none;z-index:9999">aivtuber_chat v21</div>   <!-- 版を上げたらここを更新 -->
+<div id="appVer" style="position:fixed;right:calc(env(safe-area-inset-right) + 22px);bottom:calc(env(safe-area-inset-bottom) + 14px);font-size:11px;color:#8a93a8;opacity:.8;pointer-events:none;z-index:9999;white-space:nowrap">v22</div>   <!-- 中身は APP_VERSION から入る(版を上げたら APP_VERSION を更新) -->
 </body>
 </html>
