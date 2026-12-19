@@ -2716,7 +2716,7 @@ function createBodyImage(opts={}){
       L.push('体: 身長'+m.height.toFixed(2)+'m、腕の長さ約'+m.arm.toFixed(2)+'m(手が届くのは肩から約'+m.reach.toFixed(2)+'m以内)');
       if(p)L.push('姿勢: '+p.summary);
       L.push('持ち物: '+(img.holding?img.holding.name+'('+(img.holding.hand==='right'?'右':'左')+'手)':'なし'));
-      if(img.reachable.length)L.push('物との距離: '+img.reachable.map(r=>r.name+'(id='+r.id+') 肩から'+r.dist.toFixed(2)+'m'+(r.rel!=null&&!r.held?'(腕の長さの'+r.rel.toFixed(2)+'倍)':'')+(r.held?'・持っている':r.reachable?'・届く':'・遠くて届かない')).join(' / '));
+      if(img.reachable.length)L.push('物との距離: '+img.reachable.map(r=>r.name+'(id='+r.id+') 肩から'+r.dist.toFixed(2)+'m'+(r.rel!=null&&!r.held?'(腕の長さの'+r.rel.toFixed(2)+'倍)':'')+(r.held?'・持っている':r.reachable?'・届く':r.crouch?'・しゃがめば届く':'・遠くて届かない')).join(' / '));
       if(img.last)L.push('直近の動作: '+img.last.text+(img.last.ok?'':'(失敗)')+(img.last.stale?'(その後、物の位置が変わったので、今は当てはまりません)':'')+(img.last.t?'('+Math.max(0,Math.round((now()-img.last.t)/1000))+'秒前)':''));
       return L.join('\n');
     },
@@ -2748,7 +2748,8 @@ function createBodyImage(opts={}){
 
 return {createBodyImage};})();
 const {createBodyAction}=(()=>{
-// body_action.js — 身体操作(機能3): 手を伸ばす・取る・置く・休める。VRMAは使わず、目標の点から腕の角度を自分で計算する(IK)。
+// body_action.js — 身体操作(機能3): 手を伸ばす・取る・置く・休める + 姿勢(両手の行き先・しゃがむ・傾き・向き)。VRMAは使わず、目標の点から腕と脚の角度を自分で計算する(IK)。
+// v20: 決まった待機の形は持たない。姿勢はLLMの指示で変わり、次の指示まで保つ。rest(待機ポーズに戻る)で初期の楽な姿勢へ。
 // 規則: body_action_rules.md。書き込み先は身体イメージ(body_image.js の writer)だけ。LLMへは結果の報告を返す。
 //   const ba=createBodyAction({THREE,getVrm,fl,fingerSign,items,find,worldUpdate,gaze,image,stopMotion,emit});
 //   ba.run({verb:'take',target:'lantern',hand:'right'}) → Promise<{ok,verb,target,text,summary,data}>
@@ -2789,12 +2790,13 @@ const FINGERS=[['Index',.7],['Middle',1],['Ring',1.1],['Little',1.2]],JOINTS=[['
 const MASS={hips:.2,spine:.12,chest:.2,upperChest:.05,neck:.02,head:.08,leftUpperArm:.03,rightUpperArm:.03,leftLowerArm:.02,rightLowerArm:.02,leftHand:.01,rightHand:.01,
   leftUpperLeg:.07,rightUpperLeg:.07,leftLowerLeg:.04,rightLowerLeg:.04};
 const ease=p=>p*p*(3-2*p),clampN=(v,a,b)=>Math.min(b,Math.max(a,v)),sideJP=s=>s==='right'?'右':'左';
-const VERBS={take:'取る',reach:'手を伸ばす',putback:'元の場所へ戻す',rest:'手を休める'};
+const VERBS={take:'取る',reach:'手を伸ばす',putback:'元の場所へ戻す',rest:'待機ポーズに戻る'};
 
 function createBodyAction(cx){
   const {THREE,getVrm,image,emit=()=>{}}=cx,V=THREE.Vector3,Q=THREE.Quaternion,UP=new V(0,1,0);
   const now=cx.now||(()=>Date.now()),fl=()=>cx.fl?cx.fl():1;
-  const S={act:null,hold:null,w:{L:0,R:0},mix:0,grip:0,yawW:0,leanW:0,yaw:0,lean:0,counter:0,fwd:1,fwdId:null,failAt:null,swing:new V(),swingV:new V(),prevP:null,hand:'right',fb:new Map(),meas:0,dim:null,vrmId:null,lastCom:0,comF:0};
+  const S={act:null,hold:null,w:{L:0,R:0},mix:0,grip:0,yawW:0,leanW:0,yaw:0,lean:0,counter:0,fwd:1,fwdId:null,failAt:null,
+    pose:{goal:{left:null,right:null},crouch:0,lean:0,turn:0},cr:0,ul:0,ut:0,hp:{left:null,right:null},hipOff:null,hipSet:null,legBase:null,swing:new V(),swingV:new V(),prevP:null,hand:'right',fb:new Map(),meas:0,dim:null,vrmId:null,lastCom:0,comF:0};
   const SIDES={left:'L',right:'R'};
 
   // ---------- 体の測定(正規化: 腕の長さ・肩の位置・向きを毎回測り直す。モデルや寸法が変わっても動く) ----------
@@ -2807,15 +2809,26 @@ function createBodyAction(cx){
     const sl=wp(a.U),sr=wp(b.U),out=sr.clone().sub(sl);out.y=0;out.normalize();   // 右肩へ向かう向き
     const f=new V().crossVectors(UP,out).normalize();                                // 前
     const A={left:a.U.getWorldPosition(new V()).distanceTo(wp(a.L))+wp(a.L).distanceTo(wp(a.H)),right:sr.distanceTo(wp(b.L))+wp(b.L).distanceTo(wp(b.H))};
-    return {vrm,f,out,sh:{left:sl,right:sr},A,arm:(A.left+A.right)/2,origin:vrm.scene.getWorldPosition(new V()),bones:{left:a,right:b}};
+    const lu=bone('leftUpperLeg'),ll=bone('leftLowerLeg'),lf=bone('leftFoot'),leg=lu&&ll&&lf?wp(lu).distanceTo(wp(ll))+wp(ll).distanceTo(wp(lf)):0;
+    return {vrm,f,out,sh:{left:sl,right:sr},A,arm:(A.left+A.right)/2,leg,origin:vrm.scene.getWorldPosition(new V()),bones:{left:a,right:b}};
   }
+  const CROUCH=.45;   // crouch=1 のとき腰を下げる量(脚の長さに対する割合)
+  // 手の行き先(体を基準にした言葉)。値は [前, 上, 外側] を腕の長さに対する割合で
+  const DIRS={front:[.85,-.05,.05],up:[.15,.9,.1],side:[0,-.1,.85],chest:[.35,-.25,-.25],forward_up:[.6,.55,.05],low:[.55,-.6,.05]};
+  const DIRJP={front:'前へ差し出している',up:'上へ掲げている',side:'横へ広げている',chest:'胸の前に構えている',forward_up:'斜め上へ伸ばしている',low:'前の下の方へ伸ばしている'};
+  function goalPoint(F,side,g){
+    if(!g)return null;const s=side==='right'?1:-1,A=F.A[side];
+    if(g.item){const it=cx.find(g.item);return it?graspPoint(it,false):null}
+    const v=g.dir?DIRS[g.dir]:[g.f,g.u,g.o];if(!v)return null;
+    return F.sh[side].clone().addScaledVector(F.f,v[0]*A).addScaledVector(UP,v[1]*A).addScaledVector(F.out,s*v[2]*A);
+  }
+  const goalJP=g=>!g?null:g.item?((cx.find(g.item)?.name||g.item)+'へ手を伸ばしている'):g.dir?DIRJP[g.dir]:'指定した位置(前'+g.f+'・上'+g.u+'・外'+g.o+')へ伸ばしている';
   const palmLen=F=>.13*F.arm;
   function graspPoint(it,atHome){   // 物の「つかむ点」の世界座標。足元からの高さの割合 grasp.y(省略は.6)
     const g=it.grasp||{},y=(g.y??.6)*it.h;
     if(atHome&&S.hold?.home){const hm=S.hold.home,c=Math.cos(hm.ry*Math.PI/180);return new V(hm.x,(hm.y||0)+y,hm.z)}
     return it.group.localToWorld(new V(0,y,0));
   }
-  function offerPoint(F,side){return F.sh[side].clone().addScaledVector(F.f,.8*F.arm).addScaledVector(UP,-.05*F.arm).addScaledVector(F.out,(side==='right'?1:-1)*.05*F.arm)}   // 前へ差し出す手の位置
   function carryPoint(F,side){return F.sh[side].clone().addScaledVector(F.f,.38*F.arm).addScaledVector(UP,-.6*F.arm).addScaledVector(F.out,(side==='right'?1:-1)*.08*F.arm)}
   function pole(F,side){return new V(0,-1,0).addScaledVector(F.out,(side==='right'?1:-1)*.5).addScaledVector(F.f,-.3)}
   const yawTo=(F,P,side)=>{   // 目標の方へ体を向けるのに必要な回転(Y軸まわり、ラジアン)。手の側へ少しずらして向く
@@ -2828,7 +2841,7 @@ function createBodyAction(cx){
     if(want==='left'||want==='right')return want;
     const d=P.clone().sub(F.origin);return d.dot(F.out)>=0?'right':'left';
   }
-  function reachInfo(F,it,side){const P=graspPoint(it,!!S.hold&&S.hold.item===it),dy=yawTo(F,P,side),Sh=shoulderAfterYaw(F,side,dy);
+  function reachInfo(F,it,side,down=0){const P=graspPoint(it,!!S.hold&&S.hold.item===it),dy=yawTo(F,P,side),Sh=shoulderAfterYaw(F,side,dy);Sh.y-=down;   // down: しゃがんだら肩がさらに下がる分
     const dist=Sh.distanceTo(P.clone().addScaledVector(Sh.clone().sub(P).normalize(),palmLen(F)));return {P,dy,dist,ok:dist<=.97*F.A[side],rel:dist/F.A[side]}}
 
   // ---------- 重心(つま先ではなく、足元の中心に対する前後) ----------
@@ -2843,9 +2856,9 @@ function createBodyAction(cx){
   const PH={   // 段階: [名前, 秒, 目標値]
     take:[['look',.4,{}],['turn',.7,{yawW:1,leanW:1}],['reach',1,{w:1,mix:0}],['grip',.4,{grip:1}],['lift',.8,{mix:1}],['settle',.9,{yawW:0,leanW:0}]],
     putback:[['look',.3,{}],['turn',.6,{yawW:1,leanW:1}],['reach',.9,{mix:0}],['release',.4,{grip:0}],['retreat',.8,{w:0,mix:0,yawW:0,leanW:0}]],
-    reach:[['look',.4,{}],['turn',.7,{yawW:1,leanW:1}],['reach',1,{w:1,mix:0}],['hold',.6,{}],['retreat',.8,{w:0,yawW:0,leanW:0}]],
+    reach:[['look',.4,{}],['turn',.7,{yawW:1,leanW:1}],['reach',1,{w:1,mix:0}]],   // v20: 伸ばしたまま保つ(戻すのはLLMの次の指示)
+    restHold:[['retreat',.9,{yawW:0,leanW:0}]],   // 持っている間の rest(指は開かない)
     rest:[['retreat',.9,{w:0,yawW:0,leanW:0,grip:0}]],
-    offer:[['look',.3,{}],['reach',.9,{w:1,mix:0,yawW:0,leanW:.5}],['hold',.8,{}],['back',.8,{mix:1,leanW:0}]],   // 持っている物ごと手を前へ差し出し、提げる位置へ戻す(reach の対象が持ち物のとき)
   };
   const sideW=()=>SIDES[S.hand];
   function enter(a){
@@ -2877,15 +2890,20 @@ function createBodyAction(cx){
     if(!PH[verb])return Promise.resolve(fail(verb,null,target,'知らない動作です: '+verb+'(使える動作: '+Object.keys(PH).join(' / ')+')'));
     const F=frame();if(!F)return Promise.resolve(fail(verb,null,target,'この体では腕が使えません(腕の骨が見つかりません)'));
     if(S.act)cancel('新しい指示');
-    let item=null,side=S.hand,offer=false;
+    let item=null,side=S.hand;
+    if(verb==='rest'){S.pose={goal:{left:null,right:null},crouch:0,lean:0,turn:0}}   // 待機ポーズに戻る: 姿勢の指示を全部外す
     if(verb==='take'||verb==='reach'){
       item=cx.find(target);if(!item)return Promise.resolve(fail(verb,null,target,'「'+target+'」という物は世界にありません'));
       if(S.hold&&verb==='take')return Promise.resolve(fail(verb,item,target,S.hold.item.name+'を持っているので、先に置いてください'));
-      if(verb==='reach'&&S.hold?.item===item){offer=true;side=S.hold.side}   // 持っている物へ「手を伸ばす」= 持ったまま前へ差し出す(目標が手と一緒に動いて腕が落ちるのを防ぐ)
-      else{
+      if(verb==='reach'&&S.hold?.item===item){   // 持っている物へ「手を伸ばす」= 持ったまま前へ差し出す(目標が手と一緒に動いて腕が落ちるのを防ぐ)。姿勢として保つ
+        const sd=S.hold.side;setPose({[sd]:{dir:'front'}});
+        const res={ok:true,verb,target:item.id,text:item.name+'を持ったまま'+sideJP(sd)+'手を前へ差し出しました(次の指示まで保ちます)',...posture(),t:now()};
+        image?.note({verb,target:item.id,ok:true,text:res.text});emit('body:result',res);return Promise.resolve(res);
+      }else{
       side=S.hold?(S.hold.side==='right'?'left':'right'):pickSide(F,graspPoint(item,false),intent.hand);   // 持っている間は、空いている手を使う
       const r=reachInfo(F,item,side);
-      if(!r.ok)return Promise.resolve(fail(verb,item,target,item.name+'は遠くて届きません(肩から'+r.dist.toFixed(2)+'m、届くのは'+(.97*F.A[side]).toFixed(2)+'m以内)。近づくか、物を近くへ置いてください'));
+      if(!r.ok){const c=F.leg&&reachInfo(F,item,side,(1-S.cr)*CROUCH*F.leg).ok;
+        return Promise.resolve(fail(verb,item,target,item.name+'は遠くて届きません(肩から'+r.dist.toFixed(2)+'m、届くのは'+(.97*F.A[side]).toFixed(2)+'m以内)。'+(c?'しゃがめば届きそうです(crouch)':'近づくか、物を近くへ置いてください')))}
       }
     }else if(verb==='putback'){
       if(!S.hold)return Promise.resolve(fail(verb,null,target,'何も持っていません'));
@@ -2894,7 +2912,7 @@ function createBodyAction(cx){
     cx.stopMotion?.();
     S.hand=side;
     return new Promise(resolve=>{
-      const a={verb,item,target,offer,phases:offer?PH.offer:PH[verb],i:0,t:0,resolve,from:null,settleT:0};S.act=a;enter(a);
+      const a={verb,item,target,phases:verb==='rest'&&S.hold?PH.restHold:PH[verb],i:0,t:0,resolve,from:null,settleT:0};S.act=a;enter(a);
     });
   }
   function cancel(why){const a=S.act;if(!a)return;S.act=null;if(!S.hold)cx.gaze?.look('camera');
@@ -2925,9 +2943,11 @@ function createBodyAction(cx){
     const p=posture(),v=VERBS[a.verb];let text;
     if(a.verb==='take')text=(S.hold?.item.name||'物')+'を'+sideJP(S.hand)+'手で取りました';
     else if(a.verb==='putback')text=(a.item?.name||'物')+'を元の場所へ戻しました';
-    else if(a.verb==='reach'&&a.offer)text=(a.item?.name||'物')+'を持ったまま'+sideJP(S.hand)+'手を前へ差し出し、提げる位置へ戻しました';
     else if(a.verb==='reach')text=(a.item?.name||'物')+'へ'+sideJP(S.hand)+'手を伸ばしました';
-    else text=S.hold?'腕を持ち物のまま構えを楽にしました':'腕を休めました';
+    else text=S.hold?'持ち物はそのままで、待機ポーズに戻りました':'待機ポーズに戻りました';
+    // 動作の後の姿勢: 取った・戻した手は自由に(持っていれば提げる)、伸ばした手はその物へ伸ばしたまま保つ
+    if(a.verb==='take'||a.verb==='putback')S.pose.goal[S.hand]=null;
+    else if(a.verb==='reach'&&a.item){S.pose.goal[S.hand]={item:a.item.id};S.hp[S.hand]=null}
     finish(a,true,text);
   }
 
@@ -2935,17 +2955,21 @@ function createBodyAction(cx){
   function update(dt){
     const vrm=getVrm();if(!vrm)return;
     S.meas-=dt;
-    const active=S.act||S.hold||S.w.L>.001||S.w.R>.001||Math.abs(S.yaw)>.001||Math.abs(S.lean)>.001||S.grip>.001;
+    const P=S.pose,posed=P.goal.left||P.goal.right||P.crouch||P.lean||P.turn||S.cr>.001||Math.abs(S.ul)>.001||Math.abs(S.ut)>.001||S.legBase||S.hipSet!=null;
+    const active=S.act||S.hold||posed||S.w.L>.001||S.w.R>.001||Math.abs(S.yaw)>.001||Math.abs(S.lean)>.001||S.grip>.001;
     if(!active){if(S.meas<=0){S.meas=.2;sync(false)}return}
     if(dt>0)stepAct(dt);
+    {const kp=Math.min(1,dt*3);S.cr+=(P.crouch-S.cr)*kp;S.ul+=(P.lean-S.ul)*kp;S.ut+=(P.turn-S.ut)*kp;if(Math.abs(S.cr)<1e-4)S.cr=0}   // 姿勢の指示へゆっくり近づく
+    for(const side of ['left','right'])if(!(S.act&&S.hand===side)){const W=SIDES[side],want=P.goal[side]||S.hold?.side===side?1:0;S.w[W]+=(want-S.w[W])*Math.min(1,dt*4)}   // 動作中でない手: 行き先があれば構え、無ければ楽に
     const F=frame();if(!F)return;const fl_=fl(),k=Math.min(1,dt*6);
     // 向き: 動作の目標の方へ(体の向きだけ。位置は動かさない)
-    const sd=sideW(),tgtItem=S.act?.item||S.hold?.item;
-    let want=0;if(tgtItem&&S.yawW>0&&!S.act?.offer){want=yawTo(F,graspPoint(tgtItem,!!S.hold&&S.hold.item===tgtItem&&S.act?.verb==='putback'),S.hand)*S.yawW}
+    const sd=sideW(),tgtItem=S.act?.item||(S.pose.goal[S.hand]?.item&&cx.find(S.pose.goal[S.hand].item))||S.hold?.item;
+    let want=S.ut;if(tgtItem&&S.yawW>0){want=yawTo(F,graspPoint(tgtItem,!!S.hold&&S.hold.item===tgtItem&&S.act?.verb==='putback'),S.hand)*S.yawW}
     S.yaw+=(want-S.yaw)*k;vrm.scene.rotation.y+=S.yaw;vrm.scene.updateMatrixWorld(true);
+    crouchLegs(frame()||F);   // しゃがむ: 足を床に残したまま腰を下げる
     const F2=frame()||F;
     // 上体: 手を伸ばす前傾 + 重心を整える逆向きの傾き(足は動かさず、背中で釣り合いを取る)
-    S.lean+=((.12*S.leanW)-S.lean)*k;
+    S.lean+=((.12*S.leanW+S.ul+.45*S.cr)-S.lean)*k;   // 手を伸ばす前傾 + 指示された傾き + しゃがむときの前傾
     if(S.fwdId!==vrm.scene.uuid){S.fwdId=vrm.scene.uuid;S.fwd=tiltSign(F2,fl_);S.counter=0}   // 上体を前へ傾ける回転の向きを、モデルごとに測る(符号違いで補正が暴走しないように)
     const tilt=(S.lean+S.counter)*S.fwd,sp=bone('spine'),ch=bone('chest')||sp;
     if(sp&&ch&&sp!==ch){sp.rotation.x+=tilt*.5;ch.rotation.x+=tilt*.5}else if(ch)ch.rotation.x+=tilt;
@@ -2955,8 +2979,12 @@ function createBodyAction(cx){
     for(const side of ['left','right']){
       const holdSide=!!S.hold&&S.hold.side===side,wv=holdSide?Math.max(S.w[SIDES[side]],1):S.w[SIDES[side]];if(wv<.001)continue;   // 持っている手は常に構えたまま
       const ab=F3.bones[side],Pc=carryPoint(F3,side),acting=!!S.act&&S.hand===side;
-      let T=Pc;   // 動作中の手だけが目標へ向かう。もう片方(持っている手)は提げる位置のまま
-      if(acting){const Pg=S.act.offer?offerPoint(F3,side):S.act.item?graspPoint(S.act.item,S.hold?.item===S.act.item&&S.act.verb==='putback'):null;if(Pg)T=Pg.clone().lerp(Pc,S.mix)}
+      let T;
+      if(acting){const Pg=S.act.item?graspPoint(S.act.item,S.hold?.item===S.act.item&&S.act.verb==='putback'):null;T=Pg?Pg.clone().lerp(Pc,S.mix):(S.hp[side]||Pc);S.hp[side]=T.clone()}   // 動作中の手: 段階の通りに
+      else{   // 動作中でない手: 姿勢の行き先 → 持っていれば提げる位置 → どちらも無ければ今の位置のまま力を抜く。行き先へはなめらかに動く
+        const G=goalPoint(F3,side,S.pose.goal[side])||(holdSide?Pc:null)||S.hp[side]||Pc;
+        S.hp[side]=S.hp[side]?S.hp[side].lerp(G,Math.min(1,dt*5)):G.clone();T=S.hp[side];
+      }
       const dir=T.clone().sub(F3.sh[side]).normalize(),Wt=T.clone().addScaledVector(dir,-palmLen(F3));
       solveArm(THREE,ab,Wt,pole(F3,side),clampN(wv,0,1));
     }
@@ -2968,9 +2996,40 @@ function createBodyAction(cx){
     vrm.scene.updateMatrixWorld(true);
     const cm=com(frame()||F3);S.comF=cm.front;
     const err=Math.abs(cm.front)<.003?0:cm.front-Math.sign(cm.front)*.003;   // 3mm以下は誤差として放っておく
-    S.counter=clampN(S.counter-(err*(S.w[sd]>.05||S.hold?1:0))*Math.min(1,dt*6)*4,-.35,.35);
-    if(!(S.w[sd]>.05||S.hold))S.counter+=(0-S.counter)*k;
+    const eng=S.w.L>.05||S.w.R>.05||S.hold||S.cr>.02||Math.abs(S.ul)>.01;   // 釣り合いを取る必要があるとき
+    S.counter=clampN(S.counter-(err*(eng?1:0))*Math.min(1,dt*6)*4,-.35,.35);
+    if(!eng)S.counter+=(0-S.counter)*k;
     if(S.meas<=0){S.meas=.1;sync(false)}
+  }
+  function crouchLegs(F){
+    const hip=bone('hips');if(!hip||!F)return;
+    if(S.hipSet&&hip.position.distanceTo(S.hipSet)<1e-7)hip.position.sub(S.hipOff);   // 前のフレームに動かした分を戻す(動作モジュールが腰を書き換えていれば、そのまま)
+    S.hipOff=null;S.hipSet=null;
+    const legs=['left','right'].map(s=>({U:bone(s+'UpperLeg'),L:bone(s+'LowerLeg'),H:bone(s+'Foot')})).filter(l=>l.U&&l.L&&l.H);
+    if(S.cr<=.001||!F.leg||legs.length<2){   // 立っている: 曲げた脚を元に戻す
+      if(S.legBase){for(const [b,q] of S.legBase)b.quaternion.copy(q);S.legBase=null;F.vrm.scene.updateMatrixWorld(true)}return}
+    if(!S.legBase)S.legBase=legs.flatMap(l=>[l.U,l.L,l.H]).map(b=>[b,b.quaternion.clone()]);
+    else for(const [b,q] of S.legBase)b.quaternion.copy(q);   // 立った脚から測り直す(前のフレームの曲げが残っていると足の位置がずれていく)
+    F.vrm.scene.updateMatrixWorld(true);
+    const feet=legs.map(l=>({P:wp(l.H),Q:l.H.getWorldQuaternion(new Q())}));
+    // 腰は下げながら少し後ろへ引く(しゃがむとき、腰が後ろ・上体が前で釣り合う)
+    const H0=wp(hip),H1=H0.clone().addScaledVector(UP,-S.cr*CROUCH*F.leg).addScaledVector(F.f,-S.cr*.1*F.leg);
+    const l0=hip.parent?hip.parent.worldToLocal(H0.clone()):H0.clone(),l1=hip.parent?hip.parent.worldToLocal(H1.clone()):H1.clone();
+    S.hipOff=l1.sub(l0);hip.position.add(S.hipOff);S.hipSet=hip.position.clone();F.vrm.scene.updateMatrixWorld(true);
+    legs.forEach((l,i)=>{   // 膝は前へ曲げる。足首は床に平らなまま
+      solveArm(THREE,l,feet[i].P,F.f.clone().addScaledVector(UP,.1),1);
+      l.H.quaternion.copy(l.H.parent.getWorldQuaternion(new Q()).invert().multiply(feet[i].Q));l.H.updateMatrixWorld(true);
+    });
+  }
+  /** 姿勢の指示。{left,right: null(楽に)|{dir}|{item}|{f,u,o}, crouch:0〜1, lean:度, turn:度}。書いた項目だけ変わり、次の指示まで保つ */
+  function setPose(p){
+    if(!p||typeof p!=='object')return false;
+    for(const s of ['left','right'])if(s in p){const v=p[s];   // 文字列なら向きの名前か物のid。{f,u,o} は数値のときだけ
+      S.pose.goal[s]=!v||v==='down'?null:typeof v==='string'?(DIRS[v]?{dir:v}:cx.find(v)?{item:v}:S.pose.goal[s]):v.dir&&DIRS[v.dir]?{dir:v.dir}:v.item?{item:v.item}:['f','u','o'].every(k=>Number.isFinite(+(v[k]??0)))?{f:+(v.f??0),u:+(v.u??0),o:+(v.o??0)}:S.pose.goal[s]}
+    if('crouch'in p)S.pose.crouch=clampN(+p.crouch||0,0,1);
+    if('lean'in p)S.pose.lean=clampN(+p.lean||0,-30,45)*Math.PI/180;
+    if('turn'in p)S.pose.turn=clampN(+p.turn||0,-90,90)*Math.PI/180;
+    sync();return true;
   }
   function tiltSign(F,fb){   // 胸を少し回して重心が前へ動く向きを調べる。分からなければ fb(VRM0/1 の向き)を使う
     const ch=bone('chest')||bone('spine');if(!ch)return fb;
@@ -3013,11 +3072,13 @@ function createBodyAction(cx){
     const F=frame(),sd=S.hand,hand=S.hold?S.hold.side:(S.w[SIDES[sd]]>.3?sd:null);
     const lean=Math.round((S.lean+S.counter)*180/Math.PI),yaw=Math.round(S.yaw*180/Math.PI),cm=F?com(F):{front:0,right:0};
     const parts=[];
-    parts.push(S.hold?sideJP(S.hold.side)+'手で'+S.hold.item.name+'を提げている':hand?sideJP(hand)+'手を伸ばしている':'腕は下ろしている');
+    for(const s of ['right','left']){const g=goalJP(S.pose.goal[s]),hd=S.hold?.side===s;
+      parts.push(sideJP(s)+'手'+(hd?'で'+S.hold.item.name+'を持ち、':'は')+(S.act&&S.hand===s?'動作中':g||(hd?'提げている':'下ろしている')))}
+    if(S.pose.crouch>0||S.cr>.01)parts.push('しゃがみ'+Math.round(S.cr*100)+'%'+(Math.abs(S.cr-S.pose.crouch)>.05?'(→'+Math.round(S.pose.crouch*100)+'%へ動いている)':''));
     parts.push('上体は'+(lean===0?'まっすぐ':(lean>0?'前へ':'後ろへ')+Math.abs(lean)+'°傾いている')+'(手を伸ばす前傾'+(S.lean*180/Math.PI).toFixed(0)+'°と、重心を整える補正'+(S.counter*180/Math.PI).toFixed(0)+'°の合計)');
     parts.push(Math.abs(yaw)<2?'体は正面のまま':'体は元の向きから'+(yaw>0?'左':'右')+Math.abs(yaw)+'°向いている');
     parts.push('重心は足元の中心から前へ'+(cm.front*100).toFixed(1)+'cm・右へ'+(cm.right*100).toFixed(1)+'cm');
-    return {summary:parts.join('、'),data:{leanDeg:lean,yawDeg:yaw,comFrontCm:+(cm.front*100).toFixed(1),comRightCm:+(cm.right*100).toFixed(1),hand,holding:S.hold?S.hold.item.id:null}};
+    return {summary:parts.join('、'),data:{crouch:+S.cr.toFixed(2),goals:{left:S.pose.goal.left,right:S.pose.goal.right},leanDeg:lean,yawDeg:yaw,comFrontCm:+(cm.front*100).toFixed(1),comRightCm:+(cm.right*100).toFixed(1),hand,holding:S.hold?S.hold.item.id:null}};
   }
   function sync(){   // 常に軽い数値だけで、身体イメージを最新にする(LLMは呼ばない)
     const F=frame();if(!F||!image)return;
@@ -3029,7 +3090,7 @@ function createBodyAction(cx){
       holding:S.hold?{id:S.hold.item.id,name:S.hold.item.name,hand:S.hold.side}:null,
       reachable:cx.items().filter(i=>i.id!=='avatar').slice(0,8).map(it=>{
         if(S.hold?.item===it)return {id:it.id,name:it.name,dist:0,rel:0,reachable:true,held:true};
-        const side=pickSide(F,graspPoint(it,false)),r=reachInfo(F,it,side);return {id:it.id,name:it.name,dist:+r.dist.toFixed(2),rel:+r.rel.toFixed(2),reachable:r.ok,held:false}})});
+        const side=pickSide(F,graspPoint(it,false)),r=reachInfo(F,it,side),c=!r.ok&&F.leg?reachInfo(F,it,side,(1-S.cr)*CROUCH*F.leg).ok:false;return {id:it.id,name:it.name,dist:+r.dist.toFixed(2),rel:+r.rel.toFixed(2),reachable:r.ok,crouch:c,held:false}})});
   }
   /** 物を、いまの体の「手の届く所」へ置く(台に載せた高さ)。戻り: 置いた位置 */
   function placeReachable(id){
@@ -3040,6 +3101,7 @@ function createBodyAction(cx){
     cx.worldUpdate(id,{x:P.x,z:P.z,y});return {x:P.x,y,z:P.z};
   }
   return {run,update,cancel,posture,placeReachable,sync,reachInfo:(id,hand)=>{const F=frame(),it=cx.find(id);if(!F||!it)return null;const s=pickSide(F,graspPoint(it,false),hand);return {side:s,...reachInfo(F,it,s)}},
+    pose:setPose,
     state:()=>({busy:!!S.act,holding:S.hold?.item.id||null,target:S.act?.item?.id||null,phase:S.act?S.act.phases[S.act.i][0]:null}),busy:()=>!!S.act,holding:()=>S.hold?.item.id||null,verbs:()=>Object.keys(VERBS).map(k=>({id:k,label:VERBS[k]})),_S:S};
 }
 
@@ -3122,28 +3184,43 @@ const BodyAct=createBodyAction({THREE,getVrm:()=>vrm,fl:()=>vrm?.meta?.metaVersi
   window.bodyTick=dt=>{BodyAct.update(dt);if(pending&&++wait>20){pending=false;
     for(const it of World.items)if(it.reach&&it.id!=='avatar'&&!placed.has(it.id)){if(BodyAct.placeReachable(it.id))placed.add(it.id);else pending=true}}};
 }
+// 姿勢の指示を検査する。手: "front|up|side|chest|forward_up|low|down"・物のid・{"f":前,"u":上,"o":外}(腕の長さの割合 -1〜1)。down/rest/none = 楽に下ろす
+const POSE_DIR={front:'front',up:'up',side:'side',chest:'chest',forward_up:'forward_up',low:'low','前':'front','上':'up','横':'side','胸':'chest','斜め上':'forward_up','下':'low'};
+function parseBodyPose(o){
+  const out={};let n=0;const c=(v,a,b)=>Math.min(b,Math.max(a,v));
+  for(const s of ['left','right']){if(!(s in o))continue;const v=o[s];
+    if(v==null||v===''||['down','rest','none','relax','下ろす'].includes(v)){out[s]=null;n++;continue}
+    if(typeof v==='string'){if(POSE_DIR[v]){out[s]={dir:POSE_DIR[v]};n++}else if(World.find(v)){out[s]={item:v};n++}else Bus.emit('error','AIが知らない手の行き先を指定しました: '+v);continue}
+    if(typeof v==='object'&&['f','u','o'].some(k=>Number.isFinite(+v[k]))){out[s]={f:+c(+v.f||0,-1,1).toFixed(2),u:+c(+v.u||0,-1,1).toFixed(2),o:+c(+v.o||0,-1,1).toFixed(2)};n++}
+  }
+  for(const k of ['crouch','lean','turn'])if(k in o&&Number.isFinite(+o[k])){out[k]=+o[k];n++}
+  return n?out:null;
+}
+const poseLabel=p=>Object.entries(p).map(([k,v])=>({left:'左手',right:'右手',crouch:'しゃがみ',lean:'傾き',turn:'向き'}[k])+':'+(v==null?'下ろす':typeof v==='object'?(v.dir||v.item||'前'+v.f+'上'+v.u+'外'+v.o):v)).join(' ');
 BrainExt.push({key:'body',
   parse(r){
     let o=r;if(typeof r==='string'){const m=r.trim().match(/^([a-z]+)[\s:：]*(.*)$/i);o=m?{verb:m[1],target:m[2]}:null}
     if(!o||typeof o!=='object'||Array.isArray(o))return null;
+    const pose=parseBodyPose(o);
     const verb=String(o.verb||'').toLowerCase(),target=String(o.target||'').trim(),hand=o.hand==='left'||o.hand==='right'?o.hand:undefined;
-    if(!BodyAct.verbs().some(v=>v.id===verb))return null;
-    if((verb==='take'||verb==='reach')&&!World.find(target)){Bus.emit('error','AIが世界に無い物を指定したため、身体操作を無視しました: '+target);return null}
-    return {verb,target:verb==='take'||verb==='reach'?target:'',hand};
+    if(!verb||!BodyAct.verbs().some(v=>v.id===verb)){if(verb)Bus.emit('error','AIが知らない身体の動詞を指定しました: '+verb);return pose?{pose}:null}
+    if((verb==='take'||verb==='reach')&&!World.find(target)){Bus.emit('error','AIが世界に無い物を指定したため、身体操作を無視しました: '+target);return pose?{pose}:null}
+    return {verb,target:verb==='take'||verb==='reach'?target:'',hand,pose};
   },
-  label:v=>'身体: '+v.verb+(v.target?' '+v.target:''),
-  hint:()=>' 身体操作: 返答JSONの任意項目 body で、自分の手で物を扱えます。形式 {"verb":"take","target":"物のid"}(手を指定するなら "hand":"right"|"left")。verb: take=取る / putback=持っている物を元の場所へ戻す / reach=手を伸ばす(持っている物を target にすると、持ったまま前へ差し出す) / rest=手を休める。腕や重心の細かい計算は体の動作モジュールが自分で行い、終わると結果が下の【身体イメージ】に載ります(読み取り専用で、あなたは書き換えられません)。届かない物は「届かない」と報告されます。操作のあとの言葉は、報告の内容に合わせてください。\n'+BodyImage.reader.text(),
-  hintShort:()=>'身体操作は body:{"verb":"take|putback|reach|rest","target":"id"}。'+BodyImage.reader.text().replace(/\n/g,' '),
+  label:v=>'身体: '+[v.verb?v.verb+(v.target?' '+v.target:''):'',v.pose?poseLabel(v.pose):''].filter(Boolean).join(' / '),
+  hint:()=>' 身体操作: 返答JSONの任意項目 body で、自分の手で物を扱えます。形式 {"verb":"take","target":"物のid"}(手を指定するなら "hand":"right"|"left")。verb: take=取る / putback=持っている物を元の場所へ戻す / reach=手を伸ばす(伸ばしたまま保つ。持っている物を target にすると、持ったまま前へ差し出す) / rest=待機ポーズに戻る。姿勢も同じ body に書けます(verb と一緒でも、姿勢だけでも可): "right"/"left"=手の行き先("front"前へ差し出す/"up"上へ掲げる/"side"横へ広げる/"chest"胸の前/"forward_up"斜め上/"low"前の下の方/"down"楽に下ろす/物のid/{"f":前,"u":上,"o":外}を腕の長さの割合-1〜1で)、"crouch"=しゃがむ深さ0〜1(0で立つ)、"lean"=上体の傾き(度、前が+)、"turn"=体の向き(度、左が+)。例 {"right":"up","crouch":0.5}。決まった待機の形はなく、姿勢は次の指示まで保たれます。自分の気持ちや話に合わせて自由に体を動かしてください。床の物は、しゃがんでから手を伸ばします。腕や重心の細かい計算は体の動作モジュールが自分で行い、終わると結果が下の【身体イメージ】に載ります(読み取り専用で、あなたは書き換えられません)。届かない物は「届かない」と報告されます。操作のあとの言葉は、報告の内容に合わせてください。\n'+BodyImage.reader.text(),
+  hintShort:()=>'身体操作は body:{"verb":"take|putback|reach|rest","target":"id"} / 姿勢 body:{"right":"front|up|side|chest|down|id","left":…,"crouch":0〜1,"lean":度,"turn":度}(保持される)。'+BodyImage.reader.text().replace(/\n/g,' '),
 });
-Bus.on('brain:out',o=>{if(o.body)BodyAct.run(o.body)});
+Bus.on('brain:out',o=>{if(!o.body)return;if(o.body.pose)BodyAct.pose(o.body.pose);if(o.body.verb)BodyAct.run(o.body)});
 Bus.on('body:result',r=>{
   Board.set('body:last',r.text,'body');bubble('sys','身体: '+r.text+(r.ok?'':'(失敗)'),r.summary);
   if(r.ok&&$('bodyReport')?.checked)Bus.emit('user:input',{text:'【身体からの報告】'+r.text+'。'+r.summary,source:'body'});   // 任意: 完了をAIに伝えて返事をもらう
 });
 (()=>{ // 身体パネル(世界の一覧のすぐ下)
-  const box=document.createElement('div');box.style.cssText='margin-top:8px;font-size:12px';box.innerHTML='<div class="row" style="gap:6px;flex-wrap:wrap"><button type="button" id="bodyPut">持ち物を戻す</button><button type="button" id="bodyRest">手を休める</button><label style="margin:0"><input type="checkbox" id="bodyReport"> 動作完了をAIに知らせて返事をもらう(API消費あり)</label></div><pre id="bodyImg" style="white-space:pre-wrap;color:var(--dim);margin:6px 0 0"></pre>';
+  const box=document.createElement('div');box.style.cssText='margin-top:8px;font-size:12px';box.innerHTML='<div class="row" style="gap:6px;flex-wrap:wrap"><button type="button" id="bodyPut">持ち物を戻す</button><button type="button" id="bodyRest">待機ポーズに戻る</button><button type="button" id="bodyCrouch">しゃがむ</button><button type="button" id="bodyStand">立つ</button><label style="margin:0"><input type="checkbox" id="bodyReport"> 動作完了をAIに知らせて返事をもらう(API消費あり)</label></div><pre id="bodyImg" style="white-space:pre-wrap;color:var(--dim);margin:6px 0 0"></pre>';
   $('worldList').insertAdjacentElement('afterend',box);
   $('bodyPut').addEventListener('click',()=>BodyAct.run({verb:'putback'}));$('bodyRest').addEventListener('click',()=>BodyAct.run({verb:'rest'}));
+  $('bodyCrouch').addEventListener('click',()=>BodyAct.pose({crouch:.8}));$('bodyStand').addEventListener('click',()=>BodyAct.pose({crouch:0}));
   const show=()=>{const t=BodyImage.reader.text(),n=World.items.filter(i=>i.id!=='avatar'&&!i.grasp).map(i=>i.name);
     $('bodyImg').textContent=(t||'(体を読み込むと、身体イメージが表示されます)')+(n.length?'\n※つかむ位置の宣言が無い物: '+n.join('、')+'(高さの60%をつかみます。GLBに asset.extras.grasp を書くと正確になります)':'')};
   BodyImage.reader.on(show);Bus.on('world:changed',show);show();
@@ -3201,5 +3278,6 @@ $('autoRestore').addEventListener('change',()=>store.set('autoRestore',$('autoRe
 if($('autoRestore').checked)restoreLastModel();
 window.AIV={Bus,Board,ModuleManager,BrainRouter,Speech,Reflex,Listener,BodyAct,BodyImage:BodyImage.reader,BrainExt,World,Vision};   // 実験用: コンソールから AIV.Board.set('confidence',.3) などを試せる
 </script>
+<div id="appVer" style="position:fixed;right:6px;bottom:4px;font-size:11px;color:#8a93a8;opacity:.75;pointer-events:none;z-index:9999">aivtuber_chat v20</div>   <!-- 版を上げたらここを更新 -->
 </body>
 </html>
