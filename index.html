@@ -705,8 +705,8 @@ Bus.on('user:input',async({text,image:img})=>{
     ?$('persona').value.slice(0,80)+`\nJSONだけ返す。形式: {"speech":"1文","emotions":{${emotionExample}},"gesture":"none"}`
     :level===1
     ?$('persona').value.slice(0,200)+'\n使える動作: '+Motion.names().join(', ')+'。'+BrainExt.map(e=>e.hintShort?.()||'').join('')+(mem?'\n記憶: '+mem.slice(0,250):'')
-      +`\nJSONオブジェクトだけを返す(前置き・コードフェンス不要)。感情は0.0〜1.0の割合で混ぜてよい。形式: {"speech":"返事(1〜2文)","emotions":{${emotionExample}},"gesture":"none"}`
-    :$('persona').value+BODY()+(mem?`\n\n【これまでの記憶】\n${mem}`:'')+`\n\n感情は発話に合わせて、複数を混ぜて割合で表してください(例: うれしいけど少し照れる→happy 0.6, relaxed 0.3)。各感情の値は0.0〜1.0の数値です。必ずJSONオブジェクトだけを返し、前置き・コードフェンス・説明文は付けないでください。形式例: {"speech":"こんにちは","emotions":{${emotionExample}},"gesture":"none"}。gestureは次のいずれか1つ: ${Motion.names().join(', ')}。`;
+      +`\nJSONオブジェクトだけを返す(前置き・コードフェンス不要)。感情は0.0〜1.0の割合で混ぜてよい。形式: {"speech":"返事(1〜2文)","emotions":{${emotionExample}},"gesture":"none"}。体を動かすと言うときは必ず body も書く(例 "body":{"right":"down"})。書かないと体は動かない`
+    :$('persona').value+BODY()+(mem?`\n\n【これまでの記憶】\n${mem}`:'')+`\n\n感情は発話に合わせて、複数を混ぜて割合で表してください(例: うれしいけど少し照れる→happy 0.6, relaxed 0.3)。各感情の値は0.0〜1.0の数値です。必ずJSONオブジェクトだけを返し、前置き・コードフェンス・説明文は付けないでください。形式例: {"speech":"こんにちは","emotions":{${emotionExample}},"gesture":"none"}。体を動かすときの例: {"speech":"右手を下ろすね","emotions":{${emotionExample}},"gesture":"none","body":{"right":"down"}}。「上げた・下ろした・戻した・しゃがんだ」など体を動かすと言うときは、必ず body を書いてください(書かないと体は動かず、言葉と体が食い違います)。gestureは次のいずれか1つ: ${Motion.names().join(', ')}。`;
   try{
     const messages=toMessages(history.slice(-24),img);
     engineName=BrainRouter.activeId;
@@ -1507,7 +1507,7 @@ const Experience=(()=>{
   });
   // 視覚の出来事: 物が動いた・届くようになった・無くなった・新しく現れた を残す(視線の移動で見えた/外れたは多すぎるので残さない)
   const see=e=>{if(['new','moved','reach','gone'].includes(e.kind))add(e.self?'ai':'see',(e.self?'':'目で見て: ')+e.text)};
-  return {all:()=>log.slice(),clear(){log.length=0;Bus.emit('exp:changed')},ago,see};
+  return {all:()=>log.slice(),clear(){log.length=0;Bus.emit('exp:changed')},ago,see,note:(by,text)=>add(by,text)};
 })();
 // 脳への登録: 返答JSONの任意項目 act。LLMには「操作できる物と操作の一覧(カタログ)」を渡し、できない頼みは act を使わず断らせる
 const actItems=()=>[Env.item,...World.items.filter(i=>i.ctl)];   // 環境(env)も操作できる物の1つとして並べる
@@ -3185,13 +3185,19 @@ const BodyAct=createBodyAction({THREE,getVrm:()=>vrm,fl:()=>vrm?.meta?.metaVersi
     for(const it of World.items)if(it.reach&&it.id!=='avatar'&&!placed.has(it.id)){if(BodyAct.placeReachable(it.id))placed.add(it.id);else pending=true}}};
 }
 // 姿勢の指示を検査する。手: "front|up|side|chest|forward_up|low|down"・物のid・{"f":前,"u":上,"o":外}(腕の長さの割合 -1〜1)。down/rest/none = 楽に下ろす
-const POSE_DIR={front:'front',up:'up',side:'side',chest:'chest',forward_up:'forward_up',low:'low','前':'front','上':'up','横':'side','胸':'chest','斜め上':'forward_up','下':'low'};
+const POSE_DIR={front:'front',forward:'front',up:'up',raise:'up',side:'side',chest:'chest',forward_up:'forward_up',low:'low','前':'front','上':'up','横':'side','胸':'chest','斜め上':'forward_up','前の下':'low'};
+const POSE_DOWN=['down','rest','none','relax','relaxed','lower','back','normal','idle','default','reset','下ろす','おろす','戻す','もどす','下','待機'];   // どれも「楽に下ろす」
+const poseUnread=(s,v)=>{const t=JSON.stringify(v).slice(0,40);Bus.emit('error','AIが知らない手の行き先を指定したため、'+(s==='right'?'右':'左')+'手は動かしませんでした: '+t);
+  Experience.note('ai','自分が出した'+(s==='right'?'右':'左')+'手の指示('+t+')は体が読めず、手は動いていない')};
 function parseBodyPose(o){
   const out={};let n=0;const c=(v,a,b)=>Math.min(b,Math.max(a,v));
-  for(const s of ['left','right']){if(!(s in o))continue;const v=o[s];
-    if(v==null||v===''||['down','rest','none','relax','下ろす'].includes(v)){out[s]=null;n++;continue}
-    if(typeof v==='string'){if(POSE_DIR[v]){out[s]={dir:POSE_DIR[v]};n++}else if(World.find(v)){out[s]={item:v};n++}else Bus.emit('error','AIが知らない手の行き先を指定しました: '+v);continue}
+  for(const s of ['left','right']){if(!(s in o))continue;
+    let v=o[s];if(v&&typeof v==='object'&&!Array.isArray(v)&&typeof (v.dir??v.to??v.pose)==='string')v=v.dir??v.to??v.pose;   // {"dir":"down"} の形も受け付ける
+    if(typeof v==='string')v=v.trim().toLowerCase();
+    if(v==null||v===''||v===false||POSE_DOWN.includes(v)){out[s]=null;n++;continue}
+    if(typeof v==='string'){if(POSE_DIR[v]){out[s]={dir:POSE_DIR[v]};n++}else if(World.find(v)){out[s]={item:v};n++}else poseUnread(s,v);continue}
     if(typeof v==='object'&&['f','u','o'].some(k=>Number.isFinite(+v[k]))){out[s]={f:+c(+v.f||0,-1,1).toFixed(2),u:+c(+v.u||0,-1,1).toFixed(2),o:+c(+v.o||0,-1,1).toFixed(2)};n++}
+    else poseUnread(s,v);
   }
   for(const k of ['crouch','lean','turn'])if(k in o&&Number.isFinite(+o[k])){out[k]=+o[k];n++}
   return n?out:null;
@@ -3212,6 +3218,14 @@ BrainExt.push({key:'body',
   hintShort:()=>'身体操作は body:{"verb":"take|putback|reach|rest","target":"id"} / 姿勢 body:{"right":"front|up|side|chest|down|id","left":…,"crouch":0〜1,"lean":度,"turn":度}(保持される)。'+BodyImage.reader.text().replace(/\n/g,' '),
 });
 Bus.on('brain:out',o=>{if(!o.body)return;if(o.body.pose)BodyAct.pose(o.body.pose);if(o.body.verb)BodyAct.run(o.body)});
+// 言ったのに動いていない: 返事が体を動かすと言っているのに body が無いとき、経験ログと画面に残す(次の返事でAIが気づいてやり直せる。API消費なし)
+const SAY_MOVE=/(上げ|あげ|挙げ|下ろ|おろ|戻し|もどし|戻す|しゃが|かが[んめ]|立ち上が|立った|立つね|掲げ|伸ばし|のばし|差し出|広げ|構え)/;
+Bus.on('brain:out',o=>{
+  if(o.body||o.plan?.length||(o.gesture&&o.gesture!=='none')||!vrm)return;
+  const m=String(o.speech||'').match(SAY_MOVE);if(!m)return;
+  Experience.note('ai','自分は「'+String(o.speech).slice(0,30)+'」と言ったが、body を書かなかったので体は動いていない');
+  bubble('sys','身体: 返事では「'+m[1]+'…」と言っていますが、体への指示(body)が無かったので動いていません');
+});
 Bus.on('body:result',r=>{
   Board.set('body:last',r.text,'body');bubble('sys','身体: '+r.text+(r.ok?'':'(失敗)'),r.summary);
   if(r.ok&&$('bodyReport')?.checked)Bus.emit('user:input',{text:'【身体からの報告】'+r.text+'。'+r.summary,source:'body'});   // 任意: 完了をAIに伝えて返事をもらう
@@ -3278,6 +3292,6 @@ $('autoRestore').addEventListener('change',()=>store.set('autoRestore',$('autoRe
 if($('autoRestore').checked)restoreLastModel();
 window.AIV={Bus,Board,ModuleManager,BrainRouter,Speech,Reflex,Listener,BodyAct,BodyImage:BodyImage.reader,BrainExt,World,Vision};   // 実験用: コンソールから AIV.Board.set('confidence',.3) などを試せる
 </script>
-<div id="appVer" style="position:fixed;right:6px;bottom:4px;font-size:11px;color:#8a93a8;opacity:.75;pointer-events:none;z-index:9999">aivtuber_chat v20</div>   <!-- 版を上げたらここを更新 -->
+<div id="appVer" style="position:fixed;right:6px;bottom:4px;font-size:11px;color:#8a93a8;opacity:.75;pointer-events:none;z-index:9999">aivtuber_chat v21</div>   <!-- 版を上げたらここを更新 -->
 </body>
 </html>
