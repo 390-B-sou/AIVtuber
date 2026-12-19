@@ -344,7 +344,7 @@ function createWebLLMModule({ onProgress = () => {}, onLost = () => {} } = {}) {
 
 
 /* ===== 構成メモ(モジュールの差し込み口) =====
-   Bus: イベント(user:input / brain:out / brain:thinking / reflex:out / speech:stop / listener:onset / listener:end / motion:plan / item:changed / board:changed / error / module:status / settings:restored / world:changed / motion:changed / avatar:fit)
+   Bus: イベント(user:input / brain:out / brain:thinking / reflex:out / speech:stop / listener:onset / listener:end / motion:plan / item:changed / board:changed / error / module:status / settings:restored / world:changed / motion:changed / avatar:fit / body:result / vision:event / vision:changed)
    Board: 共有メモ(黒板)。聞き役・反射役・熟考役・体が、いま分かっていることを書き合う。Speech.stop()/Bus 'speech:stop' = 発話の割り込み
    身体操作: BodyAct(手を伸ばす・取る・置く。自分でIK計算)と身体イメージ BodyImage(読み取り専用。書けるのはBodyActだけ)。AIは返答の body で指示。
    物の機能: GLBの asset.extras.controller に宣言(item_controller.js)。World.act(id,操作,つまみ) が共通の口(UI・AIの act から)。状態は item:changed と黒板 item:<id>。
@@ -352,6 +352,7 @@ function createWebLLMModule({ onProgress = () => {}, onLost = () => {} } = {}) {
    Listener: 常時リスニング(任意・既定OFF)。声の出だしを検知して listener:onset / listener:end を発行し、AI発話中なら speech:stop。Board: listening / userSpeaking / confidence
    Reflex: 先に短い相づちを返す役(任意)。会話エンジン=熟考役。TTSモジュールは任意で stop() を持てる。LLMモジュールは任意で abort(tag) を持てる
    ModuleManager: type='llm'|'tts'|'asr'|'motion' のモジュール登録・接続。BrainRouter/ASRRouter/LLMSelectが選択を仲介
+   視覚: Vision(記号の視覚。目の位置と視線から見えている物と変化を求め、vision:event と経験ログへ。LLMには【見えているもの】。画像の視覚は Vision.addSensor で将来足す)
    BrainExt: 返答JSONの任意項目を足す(camera・gazeが登録済み)　Targets: カメラ/視線を向けられる物の登録
    Backup.add: 各モジュールが自分のデータの書き出し/復元を登録　Motion.add: 動作モジュールの追加
    LLM能力フラグ: capabilities.{text,image,json,promptLevel,autoMemory} */
@@ -1333,7 +1334,7 @@ const World=(()=>{
     async load(){let v;try{v=await dbOp('readonly',s=>s.get('items'))}catch(e){console.warn('世界の読み込みに失敗',e)}
       for(const r of Array.isArray(v)?v:DEFAULT)await place(r);emit()},
   };
-  Targets.add(()=>items.map(i=>({id:i.id,t:new THREE.Vector3(i.x,i.h/2,i.z),dim:i.maxDim*(i.h/i.baseH),
+  Targets.add(()=>items.map(i=>({id:i.id,t:i.group.position.clone().add(new THREE.Vector3(0,i.h/2,0)),dim:i.maxDim*(i.h/i.baseH),
     desc:`${i.name}${i.ctl?'('+i.ctl.stateLabel+')':''}、高さ${i.h.toFixed(2)}m、画面${i.x>=0?'右':'左'}${Math.abs(i.x).toFixed(1)}m・${i.z>=0?'手前':'奥'}${Math.abs(i.z).toFixed(1)}m`})));
   return api;
 })();
@@ -1504,7 +1505,9 @@ const Experience=(()=>{
     hint:()=>log.length?'\n\n【最近の出来事】あなたの周りで最近起きたことです(古い順)。自分の操作がうまくいったか、勝手に変わったものがあるかの手がかりにしてください。\n'+lines(5).map(l=>'- '+l).join('\n'):'',
     hintShort:()=>log.length?'最近の出来事: '+lines(3).join(' / ')+'。':'',
   });
-  return {all:()=>log.slice(),clear(){log.length=0;Bus.emit('exp:changed')},ago};
+  // 視覚の出来事: 物が動いた・届くようになった・無くなった・新しく現れた を残す(視線の移動で見えた/外れたは多すぎるので残さない)
+  const see=e=>{if(['new','moved','reach','gone'].includes(e.kind))add(e.self?'ai':'see',(e.self?'':'目で見て: ')+e.text)};
+  return {all:()=>log.slice(),clear(){log.length=0;Bus.emit('exp:changed')},ago,see};
 })();
 // 脳への登録: 返答JSONの任意項目 act。LLMには「操作できる物と操作の一覧(カタログ)」を渡し、できない頼みは act を使わず断らせる
 const actItems=()=>[Env.item,...World.items.filter(i=>i.ctl)];   // 環境(env)も操作できる物の1つとして並べる
@@ -2714,7 +2717,7 @@ function createBodyImage(opts={}){
       if(p)L.push('姿勢: '+p.summary);
       L.push('持ち物: '+(img.holding?img.holding.name+'('+(img.holding.hand==='right'?'右':'左')+'手)':'なし'));
       if(img.reachable.length)L.push('物との距離: '+img.reachable.map(r=>r.name+'(id='+r.id+') 肩から'+r.dist.toFixed(2)+'m'+(r.rel!=null&&!r.held?'(腕の長さの'+r.rel.toFixed(2)+'倍)':'')+(r.held?'・持っている':r.reachable?'・届く':'・遠くて届かない')).join(' / '));
-      if(img.last)L.push('直近の動作: '+img.last.text+(img.last.ok?'':'(失敗)')+(img.last.t?'('+Math.max(0,Math.round((now()-img.last.t)/1000))+'秒前)':''));
+      if(img.last)L.push('直近の動作: '+img.last.text+(img.last.ok?'':'(失敗)')+(img.last.stale?'(その後、物の位置が変わったので、今は当てはまりません)':'')+(img.last.t?'('+Math.max(0,Math.round((now()-img.last.t)/1000))+'秒前)':''));
       return L.join('\n');
     },
     get version(){return img.updatedAt},
@@ -2791,7 +2794,7 @@ const VERBS={take:'取る',reach:'手を伸ばす',putback:'元の場所へ戻�
 function createBodyAction(cx){
   const {THREE,getVrm,image,emit=()=>{}}=cx,V=THREE.Vector3,Q=THREE.Quaternion,UP=new V(0,1,0);
   const now=cx.now||(()=>Date.now()),fl=()=>cx.fl?cx.fl():1;
-  const S={act:null,hold:null,w:{L:0,R:0},mix:0,grip:0,yawW:0,leanW:0,yaw:0,lean:0,counter:0,swing:new V(),swingV:new V(),prevP:null,hand:'right',fb:new Map(),meas:0,dim:null,vrmId:null,lastCom:0,comF:0};
+  const S={act:null,hold:null,w:{L:0,R:0},mix:0,grip:0,yawW:0,leanW:0,yaw:0,lean:0,counter:0,fwd:1,fwdId:null,failAt:null,swing:new V(),swingV:new V(),prevP:null,hand:'right',fb:new Map(),meas:0,dim:null,vrmId:null,lastCom:0,comF:0};
   const SIDES={left:'L',right:'R'};
 
   // ---------- 体の測定(正規化: 腕の長さ・肩の位置・向きを毎回測り直す。モデルや寸法が変わっても動く) ----------
@@ -2812,6 +2815,7 @@ function createBodyAction(cx){
     if(atHome&&S.hold?.home){const hm=S.hold.home,c=Math.cos(hm.ry*Math.PI/180);return new V(hm.x,(hm.y||0)+y,hm.z)}
     return it.group.localToWorld(new V(0,y,0));
   }
+  function offerPoint(F,side){return F.sh[side].clone().addScaledVector(F.f,.8*F.arm).addScaledVector(UP,-.05*F.arm).addScaledVector(F.out,(side==='right'?1:-1)*.05*F.arm)}   // 前へ差し出す手の位置
   function carryPoint(F,side){return F.sh[side].clone().addScaledVector(F.f,.38*F.arm).addScaledVector(UP,-.6*F.arm).addScaledVector(F.out,(side==='right'?1:-1)*.08*F.arm)}
   function pole(F,side){return new V(0,-1,0).addScaledVector(F.out,(side==='right'?1:-1)*.5).addScaledVector(F.f,-.3)}
   const yawTo=(F,P,side)=>{   // 目標の方へ体を向けるのに必要な回転(Y軸まわり、ラジアン)。手の側へ少しずらして向く
@@ -2841,6 +2845,7 @@ function createBodyAction(cx){
     putback:[['look',.3,{}],['turn',.6,{yawW:1,leanW:1}],['reach',.9,{mix:0}],['release',.4,{grip:0}],['retreat',.8,{w:0,mix:0,yawW:0,leanW:0}]],
     reach:[['look',.4,{}],['turn',.7,{yawW:1,leanW:1}],['reach',1,{w:1,mix:0}],['hold',.6,{}],['retreat',.8,{w:0,yawW:0,leanW:0}]],
     rest:[['retreat',.9,{w:0,yawW:0,leanW:0,grip:0}]],
+    offer:[['look',.3,{}],['reach',.9,{w:1,mix:0,yawW:0,leanW:.5}],['hold',.8,{}],['back',.8,{mix:1,leanW:0}]],   // 持っている物ごと手を前へ差し出し、提げる位置へ戻す(reach の対象が持ち物のとき)
   };
   const sideW=()=>SIDES[S.hand];
   function enter(a){
@@ -2857,12 +2862,14 @@ function createBodyAction(cx){
   function finish(a,ok,text){
     S.act=null;if(a.item&&!S.hold)cx.gaze?.look('camera');
     const p=posture(),res={ok,verb:a.verb,target:a.item?.id||a.target||'',text,summary:p.summary,data:p.data,t:now()};
-    image?.note({verb:a.verb,target:res.target,ok,text});sync(true);
+    image?.note({verb:a.verb,target:res.target,ok,text});S.failAt=null;sync(true);
     emit('body:result',res);a.resolve(res);
   }
   function fail(verb,item,target,text){
     const p=posture(),res={ok:false,verb,target:item?.id||target||'',text,summary:p.summary,data:p.data,t:now()};
-    image?.note({verb,target:res.target,ok:false,text});emit('body:result',res);return res;
+    image?.note({verb,target:res.target,ok:false,text});emit('body:result',res);
+    S.failAt=item?{id:item.id,p:item.group.position.clone(),note:{verb,target:res.target,ok:false,text,t:res.t}}:null;   // 失敗した時の物の位置(動いたら「今は当てはまらない」と書く)
+    return res;
   }
 
   function run(intent){
@@ -2870,13 +2877,16 @@ function createBodyAction(cx){
     if(!PH[verb])return Promise.resolve(fail(verb,null,target,'知らない動作です: '+verb+'(使える動作: '+Object.keys(PH).join(' / ')+')'));
     const F=frame();if(!F)return Promise.resolve(fail(verb,null,target,'この体では腕が使えません(腕の骨が見つかりません)'));
     if(S.act)cancel('新しい指示');
-    let item=null,side=S.hand;
+    let item=null,side=S.hand,offer=false;
     if(verb==='take'||verb==='reach'){
       item=cx.find(target);if(!item)return Promise.resolve(fail(verb,null,target,'「'+target+'」という物は世界にありません'));
       if(S.hold&&verb==='take')return Promise.resolve(fail(verb,item,target,S.hold.item.name+'を持っているので、先に置いてください'));
-      side=pickSide(F,graspPoint(item,false),intent.hand);
+      if(verb==='reach'&&S.hold?.item===item){offer=true;side=S.hold.side}   // 持っている物へ「手を伸ばす」= 持ったまま前へ差し出す(目標が手と一緒に動いて腕が落ちるのを防ぐ)
+      else{
+      side=S.hold?(S.hold.side==='right'?'left':'right'):pickSide(F,graspPoint(item,false),intent.hand);   // 持っている間は、空いている手を使う
       const r=reachInfo(F,item,side);
       if(!r.ok)return Promise.resolve(fail(verb,item,target,item.name+'は遠くて届きません(肩から'+r.dist.toFixed(2)+'m、届くのは'+(.97*F.A[side]).toFixed(2)+'m以内)。近づくか、物を近くへ置いてください'));
+      }
     }else if(verb==='putback'){
       if(!S.hold)return Promise.resolve(fail(verb,null,target,'何も持っていません'));
       item=S.hold.item;side=S.hold.side;
@@ -2884,7 +2894,7 @@ function createBodyAction(cx){
     cx.stopMotion?.();
     S.hand=side;
     return new Promise(resolve=>{
-      const a={verb,item,target,phases:PH[verb],i:0,t:0,resolve,from:null,settleT:0};S.act=a;enter(a);
+      const a={verb,item,target,offer,phases:offer?PH.offer:PH[verb],i:0,t:0,resolve,from:null,settleT:0};S.act=a;enter(a);
     });
   }
   function cancel(why){const a=S.act;if(!a)return;S.act=null;if(!S.hold)cx.gaze?.look('camera');
@@ -2915,6 +2925,7 @@ function createBodyAction(cx){
     const p=posture(),v=VERBS[a.verb];let text;
     if(a.verb==='take')text=(S.hold?.item.name||'物')+'を'+sideJP(S.hand)+'手で取りました';
     else if(a.verb==='putback')text=(a.item?.name||'物')+'を元の場所へ戻しました';
+    else if(a.verb==='reach'&&a.offer)text=(a.item?.name||'物')+'を持ったまま'+sideJP(S.hand)+'手を前へ差し出し、提げる位置へ戻しました';
     else if(a.verb==='reach')text=(a.item?.name||'物')+'へ'+sideJP(S.hand)+'手を伸ばしました';
     else text=S.hold?'腕を持ち物のまま構えを楽にしました':'腕を休めました';
     finish(a,true,text);
@@ -2930,24 +2941,22 @@ function createBodyAction(cx){
     const F=frame();if(!F)return;const fl_=fl(),k=Math.min(1,dt*6);
     // 向き: 動作の目標の方へ(体の向きだけ。位置は動かさない)
     const sd=sideW(),tgtItem=S.act?.item||S.hold?.item;
-    let want=0;if(tgtItem&&S.yawW>0){want=yawTo(F,graspPoint(tgtItem,!!S.hold&&S.hold.item===tgtItem&&S.act?.verb==='putback'),S.hand)*S.yawW}
+    let want=0;if(tgtItem&&S.yawW>0&&!S.act?.offer){want=yawTo(F,graspPoint(tgtItem,!!S.hold&&S.hold.item===tgtItem&&S.act?.verb==='putback'),S.hand)*S.yawW}
     S.yaw+=(want-S.yaw)*k;vrm.scene.rotation.y+=S.yaw;vrm.scene.updateMatrixWorld(true);
     const F2=frame()||F;
     // 上体: 手を伸ばす前傾 + 重心を整える逆向きの傾き(足は動かさず、背中で釣り合いを取る)
     S.lean+=((.12*S.leanW)-S.lean)*k;
-    const cm=com(F2);S.comF=cm.front;
-    const err=Math.abs(cm.front)<.003?0:cm.front-Math.sign(cm.front)*.003;   // 3mm以下は誤差として放っておく
-    S.counter=clampN(S.counter-(err*(S.w[sd]>.05||S.hold?1:0))*Math.min(1,dt*6)*4,-.35,.35);
-    if(!(S.w[sd]>.05||S.hold))S.counter+=(0-S.counter)*k;
-    const tilt=(S.lean+S.counter)*fl_,sp=bone('spine'),ch=bone('chest')||sp;
+    if(S.fwdId!==vrm.scene.uuid){S.fwdId=vrm.scene.uuid;S.fwd=tiltSign(F2,fl_);S.counter=0}   // 上体を前へ傾ける回転の向きを、モデルごとに測る(符号違いで補正が暴走しないように)
+    const tilt=(S.lean+S.counter)*S.fwd,sp=bone('spine'),ch=bone('chest')||sp;
     if(sp&&ch&&sp!==ch){sp.rotation.x+=tilt*.5;ch.rotation.x+=tilt*.5}else if(ch)ch.rotation.x+=tilt;
     vrm.scene.updateMatrixWorld(true);
     // 腕
     const F3=frame()||F2;
     for(const side of ['left','right']){
-      const wv=S.w[SIDES[side]];if(wv<.001&&!(S.hold&&S.hold.side===side))continue;
-      const ab=F3.bones[side],Pg=tgtItem&&S.act?graspPoint(tgtItem,!!S.hold&&S.hold.item===tgtItem&&S.act.verb==='putback'):carryPoint(F3,side),Pc=carryPoint(F3,side);
-      const T=(S.hold&&!S.act)||!tgtItem?Pc:Pg.clone().lerp(Pc,S.mix);
+      const holdSide=!!S.hold&&S.hold.side===side,wv=holdSide?Math.max(S.w[SIDES[side]],1):S.w[SIDES[side]];if(wv<.001)continue;   // 持っている手は常に構えたまま
+      const ab=F3.bones[side],Pc=carryPoint(F3,side),acting=!!S.act&&S.hand===side;
+      let T=Pc;   // 動作中の手だけが目標へ向かう。もう片方(持っている手)は提げる位置のまま
+      if(acting){const Pg=S.act.offer?offerPoint(F3,side):S.act.item?graspPoint(S.act.item,S.hold?.item===S.act.item&&S.act.verb==='putback'):null;if(Pg)T=Pg.clone().lerp(Pc,S.mix)}
       const dir=T.clone().sub(F3.sh[side]).normalize(),Wt=T.clone().addScaledVector(dir,-palmLen(F3));
       solveArm(THREE,ab,Wt,pole(F3,side),clampN(wv,0,1));
     }
@@ -2955,7 +2964,19 @@ function createBodyAction(cx){
     gripFingers(F3);
     // 持っている物は手の中に吊るす(手の動きに合わせて揺れる)
     if(S.hold)carry(F3,dt);
+    // 重心: 傾き・腕・持ち物を全部反映した「今の姿勢」で測り、次のフレームの補正を決める(傾ける前に測ると補正が効かず上限まで溜まる)
+    vrm.scene.updateMatrixWorld(true);
+    const cm=com(frame()||F3);S.comF=cm.front;
+    const err=Math.abs(cm.front)<.003?0:cm.front-Math.sign(cm.front)*.003;   // 3mm以下は誤差として放っておく
+    S.counter=clampN(S.counter-(err*(S.w[sd]>.05||S.hold?1:0))*Math.min(1,dt*6)*4,-.35,.35);
+    if(!(S.w[sd]>.05||S.hold))S.counter+=(0-S.counter)*k;
     if(S.meas<=0){S.meas=.1;sync(false)}
+  }
+  function tiltSign(F,fb){   // 胸を少し回して重心が前へ動く向きを調べる。分からなければ fb(VRM0/1 の向き)を使う
+    const ch=bone('chest')||bone('spine');if(!ch)return fb;
+    const c0=com(F).front;ch.rotation.x+=.1;F.vrm.scene.updateMatrixWorld(true);
+    const c1=com(F).front;ch.rotation.x-=.1;F.vrm.scene.updateMatrixWorld(true);
+    return Math.abs(c1-c0)<1e-4?fb:Math.sign(c1-c0);
   }
   function gripFingers(F){
     for(const side of ['left','right']){
@@ -2993,13 +3014,14 @@ function createBodyAction(cx){
     const lean=Math.round((S.lean+S.counter)*180/Math.PI),yaw=Math.round(S.yaw*180/Math.PI),cm=F?com(F):{front:0,right:0};
     const parts=[];
     parts.push(S.hold?sideJP(S.hold.side)+'手で'+S.hold.item.name+'を提げている':hand?sideJP(hand)+'手を伸ばしている':'腕は下ろしている');
-    parts.push('上体の前傾は'+(S.lean*180/Math.PI).toFixed(0)+'°(背中の逆向き補正'+(S.counter*180/Math.PI).toFixed(0)+'°)');
+    parts.push('上体は'+(lean===0?'まっすぐ':(lean>0?'前へ':'後ろへ')+Math.abs(lean)+'°傾いている')+'(手を伸ばす前傾'+(S.lean*180/Math.PI).toFixed(0)+'°と、重心を整える補正'+(S.counter*180/Math.PI).toFixed(0)+'°の合計)');
     parts.push(Math.abs(yaw)<2?'体は正面のまま':'体は元の向きから'+(yaw>0?'左':'右')+Math.abs(yaw)+'°向いている');
     parts.push('重心は足元の中心から前へ'+(cm.front*100).toFixed(1)+'cm・右へ'+(cm.right*100).toFixed(1)+'cm');
     return {summary:parts.join('、'),data:{leanDeg:lean,yawDeg:yaw,comFrontCm:+(cm.front*100).toFixed(1),comRightCm:+(cm.right*100).toFixed(1),hand,holding:S.hold?S.hold.item.id:null}};
   }
   function sync(){   // 常に軽い数値だけで、身体イメージを最新にする(LLMは呼ばない)
     const F=frame();if(!F||!image)return;
+    if(S.failAt){const it=cx.find(S.failAt.id);if(!it||it.group.position.distanceTo(S.failAt.p)>.03){image.set({last:{...S.failAt.note,stale:true}});S.failAt=null}}
     const vrm=F.vrm;
     if(S.vrmId!==vrm.scene.uuid||!S.dim){S.vrmId=vrm.scene.uuid;const bx=new THREE.Box3().setFromObject(vrm.scene);S.dim=bx.isEmpty()?(F.arm/.33):bx.max.y-bx.min.y}
     image.set({model:{height:+S.dim.toFixed(3),arm:+F.arm.toFixed(3),reach:+(.97*F.arm).toFixed(3)},
@@ -3018,10 +3040,76 @@ function createBodyAction(cx){
     cx.worldUpdate(id,{x:P.x,z:P.z,y});return {x:P.x,y,z:P.z};
   }
   return {run,update,cancel,posture,placeReachable,sync,reachInfo:(id,hand)=>{const F=frame(),it=cx.find(id);if(!F||!it)return null;const s=pickSide(F,graspPoint(it,false),hand);return {side:s,...reachInfo(F,it,s)}},
-    state:()=>({busy:!!S.act,holding:S.hold?.item.id||null,phase:S.act?S.act.phases[S.act.i][0]:null}),busy:()=>!!S.act,holding:()=>S.hold?.item.id||null,verbs:()=>Object.keys(VERBS).map(k=>({id:k,label:VERBS[k]})),_S:S};
+    state:()=>({busy:!!S.act,holding:S.hold?.item.id||null,target:S.act?.item?.id||null,phase:S.act?S.act.phases[S.act.i][0]:null}),busy:()=>!!S.act,holding:()=>S.hold?.item.id||null,verbs:()=>Object.keys(VERBS).map(k=>({id:k,label:VERBS[k]})),_S:S};
 }
 
 return {createBodyAction};})();
+const {createVision}=(()=>{
+// vision.js — 視覚(記号の視覚 v0): 目の位置と向きから「いま見えている物」を求め、変化(見えた・見えなくなった・動いた・手が届くようになった)を出来事にする。
+// 画像は使わない(LLMもGPUも使わない。数値だけ)。規則: vision_rules.md
+//   const vis=createVision({THREE,eye,sources:[fn],reach,now,cfg});
+//     eye()   → {pos,dir,fwd,right}|null  目の位置・見ている向き・体の前・体の右(世界座標、単位ベクトル)
+//     fn()    → [{id,name,pos,state,held,self}]  見える候補。pos=物の中心。held=自分が持っている(動きは体の感覚の側なので出来事にしない)。self=自分の動作の対象
+//     reach(id) → true|false|null  手が届くか(身体イメージから)
+//   vis.step() → 新しい出来事 [{kind,id,name,text,self,t}]   kind: new(新しく現れた) / appear(視界に入った) / lost / moved / reach / gone
+//   vis.seen() → いま見えている物 / vis.text() → LLMへ渡す文 / vis.addSensor({id,text()}) → 将来の感覚(画像など)の文を足す口
+const VDEF={fov:180,hyst:10,focus:30,range:8,move:.05,settle:.4,keep:20,recentSec:120};
+function createVision(o){
+  const {THREE}=o,cfg={...VDEF,...(o.cfg||{})},now=o.now||(()=>Date.now());
+  const sources=[...(o.sources||[])],sensors=[],mem=new Map(),events=[];let seen=[],ready=false;
+  const clampN=(v,a,b)=>Math.min(b,Math.max(a,v));
+  function dirJP(rel){   // 体を基準にした向き(右・前・上)を言葉にする
+    const az=Math.atan2(rel.right,rel.front)*180/Math.PI,a=Math.abs(az),s=az>=0?'右':'左';
+    const h=a<20?'正面':a<60?s+'前':a<120?s:s+'後ろ';
+    return h+(rel.up<-.25?'の下の方':rel.up>.25?'の上の方':'');
+  }
+  function look(eye,p){
+    const d=p.clone().sub(eye.pos),dist=d.length(),ang=dist<1e-6?0:Math.acos(clampN(d.clone().divideScalar(dist).dot(eye.dir),-1,1))*180/Math.PI;
+    return {dist,ang,rel:{right:d.dot(eye.right),front:d.dot(eye.fwd),up:d.y}};
+  }
+  const where=r=>dirJP(r.rel)+r.dist.toFixed(2)+'m';
+  function push(out,e){e.t=now();events.push(e);if(events.length>cfg.keep)events.shift();out.push(e)}
+  function step(){
+    const eye=o.eye?.(),out=[];if(!eye)return out;
+    const list=sources.flatMap(f=>{try{return f()||[]}catch{return []}}),ids=new Set(),t=now(),cur=[];
+    for(const it of list){
+      ids.add(it.id);
+      const L=look(eye,it.pos),m=mem.get(it.id),reach=o.reach?o.reach(it.id):null;
+      const lim=cfg.fov/2+(m?.visible?cfg.hyst:0),visible=L.dist<=cfg.range&&L.ang<=lim;   // 見え始めと見えなくなる境目をずらす(ちらつき防止)
+      const r={id:it.id,name:it.name,pos:it.pos.clone(),state:it.state??null,visible,focus:visible&&L.ang<=cfg.focus/2,reach,dist:L.dist,rel:L.rel,held:!!it.held};
+      if(visible)cur.push(r);
+      if(!m){mem.set(it.id,{...r,moving:false,from:null,lastMove:0,self:false});if(ready&&visible)push(out,{kind:'new',id:it.id,name:it.name,text:it.name+'が現れた('+where(r)+')',self:false});continue}
+      // 動き: 少しでも動いたら「動いている」。止まって settle 秒たったら、動く前と後を比べて1件にする
+      if(r.pos.distanceTo(m.pos)>.005){if(!m.moving){m.moving=true;m.from={pos:m.pos.clone(),rel:m.rel,dist:m.dist,reach:m.reach,visible:m.visible};m.self=false}m.lastMove=t}
+      if(it.self||r.held)m.self=true;
+      let reported=false;
+      if(m.moving&&t-m.lastMove>cfg.settle*1000){
+        m.moving=false;const f=m.from,moved=r.pos.distanceTo(f.pos);
+        if(moved>=cfg.move&&!r.held&&(f.visible||visible)){
+          const rc=f.reach!==reach&&reach!=null&&f.reach!=null?(reach?'。手が届くようになった':'。手が届かなくなった'):'';
+          push(out,{kind:'moved',id:it.id,name:it.name,self:m.self,text:(m.self?'自分の手で':'')+it.name+'が動いた: '+where(f)+' → '+where(r)+rc});reported=true;
+        }
+      }
+      if(!m.moving&&!reported&&!r.held&&m.reach!=null&&reach!=null&&m.reach!==reach)   // 体の向きが変わったなどで、届く・届かないが変わった
+        push(out,{kind:'reach',id:it.id,name:it.name,self:false,text:it.name+(reach?'に手が届くようになった':'に手が届かなくなった')+'('+where(r)+')'});
+      if(m.visible!==visible&&!r.held)push(out,{kind:visible?'appear':'lost',id:it.id,name:it.name,self:false,text:it.name+(visible?'が見えた('+where(r)+')':'が視界から外れた')});
+      Object.assign(m,{pos:r.pos,rel:r.rel,dist:r.dist,visible,reach:m.moving?m.reach:reach,state:r.state,held:r.held,focus:r.focus});
+    }
+    for(const [id,m] of mem)if(!ids.has(id)){mem.delete(id);if(m.visible)push(out,{kind:'gone',id,name:m.name,self:false,text:m.name+'が無くなった'})}
+    seen=cur;ready=true;return out;
+  }
+  function text(){
+    const L=['【見えているもの】(あなたの目に今見えている様子。視覚モジュールが数値から更新します。会話の中の昔の様子より、こちらを優先してください)'];
+    if(!seen.length)L.push('- (目に入る物はありません)');
+    for(const r of seen)L.push('- '+r.name+'(id='+r.id+'): '+where(r)+(r.state?'、'+r.state:'')+(r.held?'、自分が持っている':r.reach===true?'、手が届く':r.reach===false?'、手は届かない':'')+(r.focus?'、いま見つめている':''));
+    const t=now(),rec=events.filter(e=>t-e.t<cfg.recentSec*1000).slice(-3);
+    if(rec.length)L.push('最近見た変化: '+rec.map(e=>Math.round((t-e.t)/1000)+'秒前 '+e.text).join(' / '));
+    for(const s of sensors){try{const x=s.text?.();if(x)L.push(x)}catch{}}
+    return L.join('\n');
+  }
+  return {step,text,seen:()=>seen.map(r=>({...r,pos:r.pos.toArray()})),events:()=>events.slice(),addSource:f=>sources.push(f),addSensor:s=>{sensors.push(s);return()=>{const i=sensors.indexOf(s);if(i>=0)sensors.splice(i,1)}},cfg};
+}
+return {createVision};})();
 const BodyImage=(()=>{const {reader,writer}=createBodyImage();try{writer.load(JSON.parse(store.get('bodyImage','null')))}catch{}
   let tm=0;reader.on(()=>{clearTimeout(tm);tm=setTimeout(()=>{try{store.set('bodyImage',JSON.stringify(reader.toJSON()))}catch{}},1500)});
   return {reader,writer}})();
@@ -3029,8 +3117,10 @@ const BodyAct=createBodyAction({THREE,getVrm:()=>vrm,fl:()=>vrm?.meta?.metaVersi
   items:()=>World.items,find:id=>World.find(id),worldUpdate:(id,p)=>World.update(id,{...p,keep:true}),gaze:Gaze,image:BodyImage.writer,
   stopMotion:()=>{Sequencer.cancel();for(const m of Motion.mods)m.stop?.()},emit:(e,d)=>Bus.emit(e,d)});
 { // 体が読み込まれたら、手元フラグの付いた物を届く位置へ置く(数フレーム待って骨の位置が落ち着いてから)
-  let pending=true,wait=0;Bus.on('avatar:fit',()=>{pending=true;wait=0});
-  window.bodyTick=dt=>{BodyAct.update(dt);if(pending&&++wait>20){pending=false;for(const it of World.items)if(it.reach&&it.id!=='avatar')BodyAct.placeReachable(it.id)}};
+  let pending=true,wait=0;const placed=new Set();   // placed: この体のために置き済みの物(世界の読み込みが体より遅くても置けるように)
+  Bus.on('avatar:fit',()=>{pending=true;wait=0;placed.clear()});Bus.on('world:changed',()=>{pending=true});
+  window.bodyTick=dt=>{BodyAct.update(dt);if(pending&&++wait>20){pending=false;
+    for(const it of World.items)if(it.reach&&it.id!=='avatar'&&!placed.has(it.id)){if(BodyAct.placeReachable(it.id))placed.add(it.id);else pending=true}}};
 }
 BrainExt.push({key:'body',
   parse(r){
@@ -3042,7 +3132,7 @@ BrainExt.push({key:'body',
     return {verb,target:verb==='take'||verb==='reach'?target:'',hand};
   },
   label:v=>'身体: '+v.verb+(v.target?' '+v.target:''),
-  hint:()=>' 身体操作: 返答JSONの任意項目 body で、自分の手で物を扱えます。形式 {"verb":"take","target":"物のid"}(手を指定するなら "hand":"right"|"left")。verb: take=取る / putback=持っている物を元の場所へ戻す / reach=手を伸ばす / rest=手を休める。腕や重心の細かい計算は体の動作モジュールが自分で行い、終わると結果が下の【身体イメージ】に載ります(読み取り専用で、あなたは書き換えられません)。届かない物は「届かない」と報告されます。操作のあとの言葉は、報告の内容に合わせてください。\n'+BodyImage.reader.text(),
+  hint:()=>' 身体操作: 返答JSONの任意項目 body で、自分の手で物を扱えます。形式 {"verb":"take","target":"物のid"}(手を指定するなら "hand":"right"|"left")。verb: take=取る / putback=持っている物を元の場所へ戻す / reach=手を伸ばす(持っている物を target にすると、持ったまま前へ差し出す) / rest=手を休める。腕や重心の細かい計算は体の動作モジュールが自分で行い、終わると結果が下の【身体イメージ】に載ります(読み取り専用で、あなたは書き換えられません)。届かない物は「届かない」と報告されます。操作のあとの言葉は、報告の内容に合わせてください。\n'+BodyImage.reader.text(),
   hintShort:()=>'身体操作は body:{"verb":"take|putback|reach|rest","target":"id"}。'+BodyImage.reader.text().replace(/\n/g,' '),
 });
 Bus.on('brain:out',o=>{if(o.body)BodyAct.run(o.body)});
@@ -3057,6 +3147,39 @@ Bus.on('body:result',r=>{
   const show=()=>{const t=BodyImage.reader.text(),n=World.items.filter(i=>i.id!=='avatar'&&!i.grasp).map(i=>i.name);
     $('bodyImg').textContent=(t||'(体を読み込むと、身体イメージが表示されます)')+(n.length?'\n※つかむ位置の宣言が無い物: '+n.join('、')+'(高さの60%をつかみます。GLBに asset.extras.grasp を書くと正確になります)':'')};
   BodyImage.reader.on(show);Bus.on('world:changed',show);show();
+})();
+
+// ===== 視覚モジュール(記号の視覚 v0): 見えている物と、その変化。ルールは vision_rules.md =====
+// 出来事は Bus 'vision:event' と経験ログへ。LLMには【見えているもの】として渡す(LLMは呼ばない)。将来の画像の視覚は Vision.addSensor で足す
+const Vision=(()=>{
+  const V=THREE.Vector3,UP=new V(0,1,0);
+  const eye=()=>{   // 目 = 頭の骨の位置。見ている向き = 視線の先。体の前・右は両肩から測る(VRM0/1 の向きに左右されない)
+    if(!vrm)return null;const g=n=>vrm.humanoid?.getNormalizedBoneNode(n),hd=g('head'),l=g('leftUpperArm'),r=g('rightUpperArm');if(!hd||!l||!r)return null;
+    const pos=hd.getWorldPosition(new V()),right=r.getWorldPosition(new V()).sub(l.getWorldPosition(new V()));right.y=0;right.normalize();
+    const fwd=new V().crossVectors(UP,right).normalize(),dir=Gaze.base.clone().sub(pos);if(dir.lengthSq()<1e-6)dir.copy(fwd);dir.normalize();
+    return {pos,dir,fwd,right};
+  };
+  const items=()=>{const st=BodyAct.state();return World.items.filter(i=>i.id!=='avatar').map(i=>({id:i.id,name:i.name,pos:i.group.position.clone().add(new V(0,i.h/2,0)),
+    state:i.ctl?.stateLabel||null,held:st.holding===i.id,self:st.busy&&st.target===i.id}))};
+  const reach=id=>{const r=BodyImage.reader.get().reachable.find(x=>x.id===id);return r?!!r.reachable:null};
+  const core=createVision({THREE,eye,sources:[items],reach});
+  let on=store.get('vision','1')!=='0';
+  setInterval(()=>{if(!on||!vrm)return;for(const e of core.step()){Bus.emit('vision:event',e)}Board.set('vision',core.seen().map(r=>r.id).join(','),'vision');Bus.emit('vision:changed')},250);
+  BrainExt.push({key:'vision',   // 返答には何も足さない。プロンプトに【見えているもの】を返すだけ
+    parse:()=>null,
+    hint:()=>on&&vrm?'\n\n'+core.text():'',
+    hintShort:()=>on&&vrm?core.text().replace(/\n/g,' ').replace(/^【見えているもの】\([^)]*\)/,'見えている物:')+'。':'',
+  });
+  return {...core,get on(){return on},set on(v){on=!!v;store.set('vision',on?'1':'0')}};
+})();
+Bus.on('vision:event',e=>Experience.see?.(e));
+(()=>{ // 視覚の表示と ON/OFF(身体パネルのすぐ下)
+  const box=document.createElement('div');box.style.cssText='margin-top:6px;font-size:12px';
+  box.innerHTML='<label style="margin:0"><input type="checkbox" id="visionOn"> 視覚(見えている物と変化をAIに伝える。API消費なし)</label><pre id="visionImg" style="white-space:pre-wrap;color:var(--dim);margin:4px 0 0"></pre>';
+  $('bodyImg').insertAdjacentElement('afterend',box);
+  $('visionOn').checked=Vision.on;$('visionOn').addEventListener('change',()=>{Vision.on=$('visionOn').checked;show()});
+  const show=()=>{$('visionImg').textContent=Vision.on?(vrm?Vision.text():'(体を読み込むと、見えている物が表示されます)'):'(視覚はOFF)'};
+  Bus.on('vision:changed',show);show();
 })();
 
 renderer.setAnimationLoop(()=>{
@@ -3076,7 +3199,7 @@ bubble('sys','APIキーとモデルを設定して話しかけてみてくださ
 $('autoRestore').checked=store.get('autoRestore','1')!=='0';
 $('autoRestore').addEventListener('change',()=>store.set('autoRestore',$('autoRestore').checked?'1':'0'));
 if($('autoRestore').checked)restoreLastModel();
-window.AIV={Bus,Board,ModuleManager,BrainRouter,Speech,Reflex,Listener,BodyAct,BodyImage:BodyImage.reader,BrainExt,World};   // 実験用: コンソールから AIV.Board.set('confidence',.3) などを試せる
+window.AIV={Bus,Board,ModuleManager,BrainRouter,Speech,Reflex,Listener,BodyAct,BodyImage:BodyImage.reader,BrainExt,World,Vision};   // 実験用: コンソールから AIV.Board.set('confidence',.3) などを試せる
 </script>
 </body>
 </html>
