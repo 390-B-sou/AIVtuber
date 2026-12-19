@@ -129,6 +129,9 @@ details #mem{height:130px}
     <label>VOICEVOX URL</label><input type="text" id="vvUrl" value="http://127.0.0.1:50021">
     <label>話者ID</label><input type="number" id="vvId" value="3">
     <label style="display:flex;gap:6px;align-items:center"><input type="checkbox" id="camAI" style="width:auto" checked>AIにカメラを任せる（右上のボタン・ドラッグ・ホイールは常に使えます）</label>
+    <details><summary>環境（時間と光）</summary>
+      <div id="envBox"></div>
+    </details>
     <details><summary>世界（床と小物）</summary>
       <label>GLBを追加（複数可）。足元が床に着くよう、高さ(m)に合わせて置きます</label>
       <input type="file" id="worldFile" accept=".glb" multiple>
@@ -1033,7 +1036,7 @@ renderer.setPixelRatio(Math.min(devicePixelRatio,2));renderer.outputColorSpace=T
 stage.appendChild(renderer.domElement);
 const scene=new THREE.Scene();
 const cam=new THREE.PerspectiveCamera(28,1,.1,20);cam.position.set(0,1.35,2.2);cam.lookAt(0,1.3,0);
-scene.add(new THREE.HemisphereLight(0xffffff,0x4c5266,1.6));
+const hemi=new THREE.HemisphereLight(0xffffff,0x4c5266,1.6);scene.add(hemi);
 const dl=new THREE.DirectionalLight(0xffffff,2.2);dl.position.set(2,4,3);scene.add(dl);
 const fl2=new THREE.DirectionalLight(0x9bbcff,.8);fl2.position.set(-3,2,-2);scene.add(fl2);
 function resize(){const w=stage.clientWidth,h=stage.clientHeight;renderer.setSize(w,h);cam.aspect=w/h;cam.updateProjectionMatrix()}
@@ -1361,25 +1364,116 @@ Bus.on('item:changed',e=>{
   const it=World.find(e.id),st=document.querySelector('[data-item-state="'+e.id+'"]');if(st&&it?.ctl)st.textContent='状態: '+it.ctl.stateLabel;
   for(const [k,v] of Object.entries(e.params||{})){const r=document.querySelector('[data-item-param="'+e.id+'/'+k+'"]');if(r&&document.activeElement!==r)r.value=v}
 });
+// ===== 環境モジュール: 時間帯と光。床や小物とは別に、部屋全体の明るさ・色・背景を持つ。AIからは「環境(id=env)」という操作できる物として見える =====
+const Env=(()=>{
+  const C=h=>new THREE.Color(h),V=(x,y,z)=>new THREE.Vector3(x,y,z),clamp=(v,a,b)=>Math.min(b,Math.max(a,v));
+  // top/hor=背景の上と下 hs/hg/hi=環境光(空側/地面側/強さ) sc/si/sp=主光(太陽・月)の色/強さ/位置 fc/fi=補助光
+  const P=(top,hor,hs,hg,hi,sc,si,sp,fc,fi)=>({top:C(top),hor:C(hor),hs:C(hs),hg:C(hg),hi,sc:C(sc),si,sp,fc:C(fc),fi});
+  const PRE={
+    day:P('#3b78c9','#cfe6fb','#ffffff','#4c5266',1.6,'#ffffff',2.2,V(2,4,3),'#9bbcff',.8),
+    dusk:P('#2a2d63','#ffb08a','#ffb88a','#3a2420',.9,'#ff9a5a',1.8,V(-3,1.2,3),'#7a7fc8',.5),
+    night:P('#03040c','#1b2748','#8aa4ff','#1a2038',.35,'#aec6ff',.5,V(-2,4,2),'#4a5a9a',.3),
+    dawn:P('#3a3a7a','#ffd0a8','#ffd0b0','#403038',1.0,'#ffc79a',1.8,V(3,1.5,3),'#9aa0d8',.5),
+  };
+  const ORDER=['day','dusk','night','dawn'],JP={day:'昼',dusk:'夕方',night:'夜',dawn:'朝'};
+  const mix=(o,A,B,f)=>{for(const k of ['top','hor','hs','hg','sc','fc'])o[k].copy(A[k]).lerp(B[k],f);for(const k of ['hi','si','fi'])o[k]=A[k]+(B[k]-A[k])*f;o.sp.copy(A.sp).lerp(B.sp,f)};
+  const clone=p=>{const o=P('#000','#000','#000','#000',0,'#000',0,V(0,1,0),'#000',0);mix(o,p,p,0);return o};
+  const ACTS=[
+    {id:'day',label:'昼にする',aliases:['昼に','昼間','日中','明るい昼']},
+    {id:'dusk',label:'夕方にする',aliases:['夕方に','夕焼け','夕暮れ','夕日']},
+    {id:'night',label:'夜にする',aliases:['夜に','夜中','夜更け','暗い夜']},
+    {id:'dawn',label:'朝にする',aliases:['朝に','明け方','夜明け','朝焼け']},
+    {id:'flow',label:'時間を流す',aliases:['時間を進める','時間経過','自動で変える']},
+    {id:'hold',label:'時間を止める',aliases:['時間を固定','止めて','そのまま固定']},
+  ];
+  let s={mode:'hold',name:'day',phase:0,speed:1,bright:1,bg:true};
+  try{const j=JSON.parse(store.get('env','')||'null');if(j&&typeof j==='object'){if(j.mode==='auto'||j.mode==='hold')s.mode=j.mode;if(PRE[j.name])s.name=j.name;if(Number.isFinite(j.phase))s.phase=((j.phase%1)+1)%1;if(Number.isFinite(j.speed))s.speed=clamp(j.speed,0,5);if(Number.isFinite(j.bright))s.bright=clamp(j.bright,.3,1.5);if(typeof j.bg==='boolean')s.bg=j.bg}}catch{}
+  const nameNow=()=>s.mode==='auto'?ORDER[Math.round(s.phase*4)%4]:s.name;
+  const target=clone(PRE.day),cur=clone(s.mode==='auto'?PRE[nameNow()]:PRE[s.name]);
+  const setTarget=()=>{if(s.mode==='auto'){const x=s.phase*4,i=Math.floor(x)%4,f=x-Math.floor(x);mix(target,PRE[ORDER[i]],PRE[ORDER[(i+1)%4]],f*f*(3-2*f))}else mix(target,PRE[s.name],PRE[s.name],0)};
+  let lastBg='',lastText='';
+  const apply=()=>{
+    hemi.color.copy(cur.hs);hemi.groundColor.copy(cur.hg);hemi.intensity=cur.hi*s.bright;
+    dl.color.copy(cur.sc);dl.intensity=cur.si*s.bright;dl.position.copy(cur.sp);
+    fl2.color.copy(cur.fc);fl2.intensity=cur.fi*s.bright;
+    const g=s.bg?'linear-gradient(#'+cur.top.getHexString()+',#'+cur.hor.getHexString()+')':'';
+    if(g!==lastBg){stage.style.background=g;lastBg=g}
+  };
+  const save=()=>store.set('env',JSON.stringify(s));
+  const text=()=>JP[nameNow()]+(s.mode==='auto'?'(時間が流れている)':'(時間は止まっている)');
+  const notify=()=>{Board.set('env',text(),'env');Bus.emit('env:changed',{text:text(),state:{...s}})};
+  const act=(action,params,by)=>{
+    const a=ACTS.find(x=>x.id===action);
+    if(a){
+      if(PRE[a.id]){s.mode='hold';s.name=a.id}
+      else if(a.id==='flow'){if(s.mode==='hold')s.phase=ORDER.indexOf(s.name)/4;s.mode='auto'}
+      else if(a.id==='hold'){s.name=nameNow();s.mode='hold'}
+    }
+    if(params){
+      if(Number.isFinite(+params.speed)&&params.speed!==null&&params.speed!=='')s.speed=clamp(+params.speed,0,5);
+      if(Number.isFinite(+params.brightness)&&params.brightness!==null&&params.brightness!=='')s.bright=clamp(+params.brightness,.3,1.5);
+    }
+    save();notify();return true;
+  };
+  const item={id:'env',name:'環境',ctl:{
+    actions:ACTS,
+    describe:()=>'環境(id=env) 今:'+text()+' 操作: '+ACTS.map(a=>a.label+'['+a.id+']('+a.aliases.slice(0,2).join('・')+'…)').join(' / ')+' つまみ: 時間の流れ[speed] 0〜5(今'+(+s.speed.toFixed(2))+') / 明るさ[brightness] 0.3〜1.5(今'+(+s.bright.toFixed(2))+')',
+  }};
+  let lastName='';
+  return {
+    item,act,state:()=>s,text,JP,ORDER,
+    setBg(v){s.bg=!!v;save();notify()},
+    setParam(k,v){s[k]=v;save();notify()},
+    tick(dt){
+      if(s.mode==='auto')s.phase=(s.phase+dt*s.speed/240)%1;   // 速さ1で1周およそ4分
+      setTarget();mix(cur,cur,target,1-Math.exp(-dt*(s.mode==='auto'?8:3)));
+      apply();
+      const t=text();if(t!==lastText){lastText=t;notify()}
+    },
+  };
+})();
 // 脳への登録: 返答JSONの任意項目 act。LLMには「操作できる物と操作の一覧(カタログ)」を渡し、できない頼みは act を使わず断らせる
-const actItems=()=>World.items.filter(i=>i.ctl);
+const actItems=()=>[Env.item,...World.items.filter(i=>i.ctl)];   // 環境(env)も操作できる物の1つとして並べる
+// LLMの言い回しの揺れを吸収: id・ラベル・別名の完全一致 → だめなら部分一致(候補がちょうど1つのときだけ採用)
+const resolveAct=(actions,ref)=>{
+  const r=String(ref||'').trim();if(!r)return null;
+  const exact=actions.find(x=>x.id===r||x.label===r||x.aliases.includes(r));if(exact)return exact;
+  if(r.length<2)return null;
+  const hit=actions.filter(x=>[x.label,...x.aliases].some(n=>n.length>=2&&(r.includes(n)||n.includes(r))));
+  return hit.length===1?hit[0]:null;
+};
 BrainExt.push({key:'act',
   parse(r){
     const arr=(Array.isArray(r)?r:[r]).filter(a=>a&&typeof a==='object').slice(0,3),out=[];
     for(const a of arr){
-      const it=World.find(String(a.target||''));if(!it?.ctl)continue;
-      const ref=String(a.action||''),ok=it.ctl.actions.some(x=>x.id===ref||x.label===ref||x.aliases.includes(ref));
+      const it=String(a.target||'')==='env'?Env.item:World.find(String(a.target||''));if(!it?.ctl)continue;
+      const hitA=resolveAct(it.ctl.actions,a.action),ref=hitA?hitA.id:String(a.action||''),ok=!!hitA;
       const params=a.params&&typeof a.params==='object'&&!Array.isArray(a.params)?a.params:null;
       if(ok||params)out.push({target:it.id,action:ok?ref:'',params});
     }
     if(r!=null&&r!==''&&arr.length&&out.length<arr.length)Bus.emit('error','AIが使えない物・操作を指定したため、一部を無視しました: '+JSON.stringify(r).slice(0,100));
     return out.length?out:null;
   },
-  label:v=>'操作: '+v.map(a=>(World.find(a.target)?.name||a.target)+'→'+(a.action||'つまみ')).join(', '),
-  hint:()=>{const l=actItems();return l.length?' 物の操作: 世界にある物のうち、次の物は返答JSONの任意項目 act で操作できます。形式 {"target":"物のid","action":"操作のid"}(つまみは "params":{"つまみのid":数値} も可。複数なら配列)。ユーザーに頼まれたときなど必要なときだけ使い、省略すれば何も操作しません。下の一覧にない物や操作は、できないと伝えて act は使わないでください。\n操作できる物:\n'+l.map(i=>'- '+i.ctl.describe()).join('\n'):''},
+  label:v=>'操作: '+v.map(a=>(a.target==='env'?'環境':World.find(a.target)?.name||a.target)+'→'+(a.action||'つまみ')).join(', '),
+  hint:()=>{const l=actItems();return l.length?' 物の操作: 世界にある物のうち、次の物は返答JSONの任意項目 act で操作できます。形式 {"target":"物のid","action":"操作のid"}(action には一覧の[ ]内の英字idをそのまま書く。例: on / off。つまみは "params":{"つまみのid":数値} も可。複数なら配列)。ユーザーに頼まれたときなど必要なときだけ使い、省略すれば何も操作しません。下の一覧にない物や操作は、できないと伝えて act は使わないでください。\n操作できる物:\n'+l.map(i=>'- '+i.ctl.describe()).join('\n'):''},
   hintShort:()=>{const l=actItems();return l.length?'物の操作は act:{"target":"id","action":"操作id"}。'+l.map(i=>i.id+'['+i.ctl.actions.map(a=>a.id+'='+a.label).join(',')+']').join(' ')+'。':''},
 });
-Bus.on('brain:out',o=>{if(o.act)for(const a of o.act)World.act(a.target,a.action,a.params,'ai')});
+
+// 環境パネル: 時間帯ボタン・時間の流れ・つまみ。AIが操作しても同じ状態を共有する
+(()=>{
+  const box=$('envBox'),st=document.createElement('div');st.style.cssText='font-size:12px;color:var(--dim);margin:4px 0';
+  const row=document.createElement('div');row.className='row';row.style.cssText='gap:6px;flex-wrap:wrap';
+  for(const id of Env.ORDER){const b=document.createElement('button');b.type='button';b.textContent=Env.JP[id];b.addEventListener('click',()=>Env.act(id,null,'ui'));row.appendChild(b)}
+  const fl=document.createElement('button');fl.type='button';fl.addEventListener('click',()=>Env.act(Env.state().mode==='auto'?'hold':'flow',null,'ui'));row.appendChild(fl);
+  const sl=(k,lab,min,max,step)=>{const w=document.createElement('label');w.style.cssText='display:block;margin:2px 0;font-size:12px';w.textContent=lab+' ';const r=document.createElement('input');r.type='range';r.min=min;r.max=max;r.step=step;r.value=Env.state()[k];r.dataset.envParam=k;r.addEventListener('input',()=>Env.setParam(k,+r.value));w.appendChild(r);return w};
+  const bgw=document.createElement('label');bgw.style.cssText='display:flex;gap:6px;align-items:center;font-size:12px';
+  const bg=document.createElement('input');bg.type='checkbox';bg.style.width='auto';bg.checked=Env.state().bg;bg.addEventListener('change',()=>Env.setBg(bg.checked));bgw.append(bg,'背景も時間帯の色にする');
+  box.append(st,row,sl('speed','時間の流れ',0,5,.1),sl('bright','明るさ',.3,1.5,.05),bgw);
+  const sync=()=>{const s=Env.state();st.textContent='今: '+Env.text();fl.textContent=s.mode==='auto'?'時間を止める':'時間を流す';
+    for(const r of box.querySelectorAll('[data-env-param]'))if(document.activeElement!==r)r.value=s[r.dataset.envParam]};
+  Bus.on('env:changed',sync);sync();
+})();
+Bus.on('brain:out',o=>{if(o.act)for(const a of o.act)a.target==='env'?Env.act(a.action,a.params,'ai'):World.act(a.target,a.action,a.params,'ai')});
 
 // ===== 視線(身体動作の一部): 目を向ける先。ふだんはカメラ(話しかけている相手)、AIは物のidで物へ向けられる =====
 const Gaze=(()=>{
@@ -2276,7 +2370,7 @@ const Body=(()=>{
 })();
 renderer.setAnimationLoop(()=>{
   const dt=Math.min(clock.getDelta(),.1),t=clock.elapsedTime;
-  CamRig.update(dt);World.tick(dt);
+  CamRig.update(dt);World.tick(dt);Env.tick(dt);
   if(vrm){
     Body.update({dt,t,vrm});
     dbgT-=dt;if(dbgT<0){dbgT=.2;$('dbg').textContent=`動作:${gest.name} ${gest.t.toFixed(1)}s  手${gw.wave.toFixed(2)} 礼${gw.bow.toFixed(2)} 考${gw.think.toFixed(2)} 向${gw.turn.toFixed(2)}`}
