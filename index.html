@@ -353,12 +353,12 @@ function createWebLLMModule({ onProgress = () => {}, onLost = () => {} } = {}) {
    Reflex: 先に短い相づちを返す役(任意)。会話エンジン=熟考役。TTSモジュールは任意で stop() を持てる。LLMモジュールは任意で abort(tag) を持てる
    ModuleManager: type='llm'|'tts'|'asr'|'motion' のモジュール登録・接続。BrainRouter/ASRRouter/LLMSelectが選択を仲介
    視覚: Vision(記号の視覚。目の位置と視線から見えている物と変化を求め、vision:event と経験ログへ。LLMには【見えているもの】。画像の視覚は Vision.addSensor で将来足す)
-   脳の構成: Anatomy(名札)・Stem(脳幹=反射の入口 Stem.fire)・Thalamus(視床=LLMへ通す状態を選ぶ)。設計は design/brain_architecture_v0.1.md
+   脳の構成: Anatomy(名札)・Stem(脳幹=反射の入口 Stem.fire)・Thalamus(視床=LLMへ通す状態を選ぶ)・Integrator(統合層=1秒ごとに自他の帰属を学習し、黒板 inner にインナーワールド)・Affect(扁桃体と視床下部=気分・好き嫌い・欲求。表情と姿勢の土台、欲求が高いと自分から動く)。設計は design/brain_architecture_v0.1.md
    BrainExt: 返答JSONの任意項目を足す(camera・gazeが登録済み)　Targets: カメラ/視線を向けられる物の登録
    Backup.add: 各モジュールが自分のデータの書き出し/復元を登録　Motion.add: 動作モジュールの追加
    LLM能力フラグ: capabilities.{text,image,json,promptLevel,autoMemory} */
 const $=id=>document.getElementById(id);
-const APP_VERSION='v22';   // 版を上げたらここだけ更新する(右下の表示とLLMへの身体情報に使う)
+const APP_VERSION='v25';   // 版を上げたらここだけ更新する(右下の表示とLLMへの身体情報に使う)
 // 設定・記憶の保存。埋め込みプレビュー等でIndexedDBが拒否されても起動を止めない。
 const idbOpen=()=>new Promise((res,rej)=>{
   if(!('indexedDB' in window)){rej(new Error('IndexedDBが利用できません'));return}
@@ -454,7 +454,7 @@ $('form').addEventListener('submit',e=>{
   try{speechSynthesis.speak(new SpeechSynthesisUtterance(''))}catch{}try{AC.resume()}catch{}
   $('in').value='';Bus.emit('user:input',{text:t,image:Attach.take(),source:'text'});   // 入力は必ずこの1イベントに集約(文字・画像・音声認識の結果)
 });
-Bus.on('user:input',i=>bubble('me',(i.image?'📷 ':'')+(i.source==='voice'?'🎤 ':'')+i.text));
+Bus.on('user:input',i=>{if(i.source==='affect')return;bubble('me',(i.image?'📷 ':'')+(i.source==='voice'?'🎤 ':'')+i.text)});   // 内側から(欲求)の入力は、相手の発言として出さない
 Bus.on('brain:thinking',on=>{const lock=on&&$('busyPolicy').value!=='replace';$('send').disabled=lock;$('mic').disabled=lock});   // 差し替え方針なら考え中も入力できる
 Bus.on('brain:out',o=>bubble('ai',o.speech,`感情: ${Object.entries(o.emotions).filter(e=>e[1]>=.05).sort((a,b)=>b[1]-a[1]).map(e=>e[0]+' '+e[1].toFixed(1)).join(' ')||'neutral'} / 動作: ${o.gesture}${BrainExt.map(e=>o[e.key]!=null&&e.label?' / '+e.label(o[e.key]):'').join('')}`));
 Bus.on('error',m=>bubble('sys',m));
@@ -510,14 +510,14 @@ const Stem=(()=>{
   };
 })();
 // ===== 視床(注意の門番): 大脳(LLM)へ通す「いまの状態」を、重要さと枠で選ぶ。命令の説明(返答JSONの書き方)は常に通す =====
-// 重要さ = 基本の重要さ(base) + 最近変わったものほど高い(30秒で約1/3)。枠を超えたら短い版へ、それでも入らなければ省く
+// 重要さ = 基本の重要さ(base) + 最近変わったものほど高い(30秒で約1/3) + boost()(予想外の変化など)。枠を超えたら短い版へ、それでも入らなければ省く
 const Thalamus=(()=>{
   const BUDGET={0:2400,1:700};   // 状態に使う文字数の枠(0=通常 1=短縮)
   let last={passed:[],shortened:[],dropped:[]};
   function compose(level=0){
     const short=level>=1,ins=BrainExt.filter(e=>!e.state).map(e=>(short?e.hintShort?.():e.hint?.())||'').join('');
     const now=Date.now(),st=BrainExt.filter(e=>e.state).map(e=>{let full='',sh='';try{full=e.hint?.()||'';sh=e.hintShort?.()||''}catch{}
-      const ch=e.changedAt?.()||0,age=ch?(now-ch)/1000:1e9;return {e,full,sh,score:(e.base??.5)+Math.exp(-age/30)}}).filter(x=>x.full||x.sh).sort((a,b)=>b.score-a.score);
+      const ch=e.changedAt?.()||0,age=ch?(now-ch)/1000:1e9;return {e,full,sh,score:(e.base??.5)+Math.exp(-age/30)+(e.boost?.()||0)}}).filter(x=>x.full||x.sh).sort((a,b)=>b.score-a.score);
     let budget=BUDGET[level]??BUDGET[0];const out=[];last={passed:[],shortened:[],dropped:[]};
     for(const x of st){
       const want=short?x.sh:x.full;
@@ -763,7 +763,8 @@ Bus.on('user:input',async({text,image:img})=>{
     const rawOut=o;
     o={speech:String(o.speech||'…'),emotions:em,gesture:Motion.names().includes(o.gesture)?o.gesture:'none'};
     for(const e of BrainExt){const v=e.parse(rawOut[e.key]);if(v!=null)o[e.key]=v}
-    history.push({role:'model',parts:[{text:JSON.stringify(o)}]});
+    const hist={...o};if(rawOut.body!=null)hist.body=rawOut.body;   // 体の指示はAIが書いたままの形で履歴に残す(内部形式を見せると、次から真似しにくくなる)
+    history.push({role:'model',parts:[{text:JSON.stringify(hist)}]});
     since++;saveHist();
     Board.set('said',o.speech,'brain');
     Bus.emit('brain:out',o);
@@ -1625,7 +1626,8 @@ const Gaze=(()=>{
 
 let vrm=null;
 const lookObj=new THREE.Object3D();scene.add(lookObj);
-const emo={cur:{},goal:{}},gest={name:'none',t:9},hp={x:0,y:0,z:0};
+const emo={cur:{},goal:{},goalT:0},gest={name:'none',t:9},hp={x:0,y:0,z:0};
+let AffectRef=null;   // 感情と欲求(扁桃体・視床下部)。後で Affect が入る。表情と姿勢の土台に使う
 const armZ={left:0,right:0},elbowY={left:0,right:0},gw={wave:0,bow:0,turn:0,think:0},GD={wave:2.4,bow:2.4,turn:3.2,think:3.5};
 function relaxPose(v){   // 腕を下ろし、肘と指を軽く曲げる。向きの符号はモデルごとに測って決める
   const g=n=>v.humanoid.getNormalizedBoneNode(n),w=n=>g(n)?.getWorldPosition(new THREE.Vector3());
@@ -2685,15 +2687,16 @@ const clock=new THREE.Clock();
 // ===== 体(身体動作の中間層): 脳の意図(gesture/emotions/gaze)を受け、毎フレームの体の動きにする =====
 // 表情・口パク・まばたき・視線・顔の向き・動作モジュールをここで束ねる。入口は intent() だけ
 const Body=(()=>{
-  const wander={x:0,y:0,tx:0,ty:0},mouth={aa:0,ih:0,ou:0,ee:0,oh:0},VW=['aa','ih','ou','ee','oh'];
+  const mood={head:0},wander={x:0,y:0,tx:0,ty:0},mouth={aa:0,ih:0,ou:0,ee:0,oh:0},VW=['aa','ih','ou','ee','oh'];
   let blinkT=2,blinkP=-1,wanderT=1,vowel='aa',vowelT=0;
   const face={yaw:0,pitch:0},hv=new THREE.Vector3(),tv=new THREE.Vector3(),clamp=(v,a,b)=>Math.min(b,Math.max(a,v));
-  const intent=o=>{emo.goal=o.emotions;if(o.plan?.length)Plans.run(o.plan,'ai');else Motion.trigger(o.gesture);Gaze.look(o.gaze)};   // plan があれば動作の列を優先
+  const intent=o=>{emo.goal=o.emotions;emo.goalT=performance.now();if(o.plan?.length)Plans.run(o.plan,'ai');else Motion.trigger(o.gesture);Gaze.look(o.gaze)};   // plan があれば動作の列を優先
   Bus.on('brain:out',intent);
   return {intent,update({dt,t,vrm}){
     const ex=vrm.expressionManager,h=vrm.humanoid,g=n=>h.getNormalizedBoneNode(n),fl=vrm.meta?.metaVersion==='0'?-1:1;
     // 表情はゆっくり切り替える
-    for(const n of EMOS.slice(1)){const goal=(emo.goal[n]||0)*.75;emo.cur[n]=(emo.cur[n]??0)+(goal-(emo.cur[n]??0))*Math.min(1,dt*4);ex.setValue(n,emo.cur[n])}
+    const base=AffectRef?.emotions()||{},fade=Math.exp(-(performance.now()-emo.goalT)/12000);   // LLMが表した感情は約12秒で薄れ、内側の気分の土台が残る
+    for(const n of EMOS.slice(1)){const goal=Math.max((emo.goal[n]||0)*fade,(base[n]||0)*.7)*.75;emo.cur[n]=(emo.cur[n]??0)+(goal-(emo.cur[n]??0))*Math.min(1,dt*4);ex.setValue(n,emo.cur[n])}
     // 口: 実音量ならあ、仮の口パクなら母音を順に切り替える
     const fake=Voice.speaking&&performance.now()<Voice.fakeUntil,lv=Voice.level();
     vowelT-=dt;if(vowelT<0){vowel=VW[Math.floor(Math.random()*5)];vowelT=.09+Math.random()*.1}
@@ -2710,6 +2713,11 @@ const Body=(()=>{
     Gaze.aim(lookObj,wander,gw.think);
     Motion.update({dt,t,vrm,g,fl});   // 体の動きは動作モジュールが担当
     window.bodyTick?.(dt);   // 身体操作: 動作モジュールのあとに、手・上体・向きを上書きする
+    if(AffectRef){   // 気分と欲求を姿勢ににじませる: 疲れ・さみしさで少し前かがみ、うれしいと胸を張る、退屈でそわそわ揺れる(どれも数度まで)
+      const m=AffectRef.mood(),d=AffectRef.drives(),ch=g('chest')||g('spine');
+      if(ch){ch.rotation.x+=(d.fatigue*.07+Math.max(0,-m.v)*.05-Math.max(0,m.v)*m.a*.04)*fl;ch.rotation.z+=Math.sin(t*.8)*.035*Math.max(0,d.boredom-.4)}
+      mood.head=(d.fatigue*.06+Math.max(0,-m.v)*.08)*fl;
+    }
     // 顔を向ける: 見る先の方向へ、頭を少しだけ向ける(残りは目が受け持つ)。動作のあとに足すので、頷きや首振りと重なる
     const head=g('head');
     if(head){
@@ -2720,7 +2728,7 @@ const Body=(()=>{
       if(Math.abs(yaw)>2.4)yaw=0;   // 真後ろは追わない
       const k=Math.min(1,dt*4);
       face.yaw+=(clamp(yaw*.7,-.9,.9)-face.yaw)*k;face.pitch+=(clamp(pitch*.6,-.45,.45)-face.pitch)*k;
-      head.rotation.y+=face.yaw;head.rotation.x+=face.pitch*fl;
+      head.rotation.y+=face.yaw;head.rotation.x+=face.pitch*fl+(mood.head||0);   // mood.head: 疲れ・さみしさで少しうつむく
     }
   }};
 })();
@@ -2855,13 +2863,26 @@ function createBodyAction(cx){
   // 手の行き先(体を基準にした言葉)。値は [前, 上, 外側] を腕の長さに対する割合で
   const DIRS={front:[.85,-.05,.05],up:[.15,.9,.1],side:[0,-.1,.85],chest:[.35,-.25,-.25],forward_up:[.6,.55,.05],low:[.55,-.6,.05]};
   const DIRJP={front:'前へ差し出している',up:'上へ掲げている',side:'横へ広げている',chest:'胸の前に構えている',forward_up:'斜め上へ伸ばしている',low:'前の下の方へ伸ばしている'};
+  /** 腕の角度 → 手の位置。elev=腕(肩→手)を上げる角度 0下・90水平・180真上 / az=向き 0前・90外側 / bend=肘の曲げ 0まっすぐ */
+  function armPoint(F,side,a){
+    const s=side==='right'?1:-1,A=F.A[side],th=clampN(a.elev,0,180)*Math.PI/180,ph=clampN(a.az,-45,135)*Math.PI/180,bd=clampN(a.bend,0,150)*Math.PI/180;
+    const hz=F.f.clone().multiplyScalar(Math.cos(ph)).addScaledVector(F.out,s*Math.sin(ph)),d=UP.clone().multiplyScalar(-Math.cos(th)).addScaledVector(hz,Math.sin(th));
+    return F.sh[side].clone().addScaledVector(d,A*Math.cos(bd/2)+palmLen(F));
+  }
+  /** いまの腕の角度(骨から測る)。{elev,az,bend} 度 */
+  function armAngles(F,side){
+    const b=F.bones[side],S0=wp(b.U),E=wp(b.L),H=wp(b.H),v=H.clone().sub(S0).normalize(),s=side==='right'?1:-1,D=180/Math.PI;
+    const elev=Math.acos(clampN(-v.y,-1,1))*D,az=Math.atan2(v.dot(F.out)*s,v.dot(F.f))*D,bend=180-S0.clone().sub(E).angleTo(H.clone().sub(E))*D;
+    return {elev:Math.round(elev),az:Math.round(az),bend:Math.round(Math.max(0,bend))};
+  }
   function goalPoint(F,side,g){
     if(!g)return null;const s=side==='right'?1:-1,A=F.A[side];
+    if(g.arm)return armPoint(F,side,g.arm);
     if(g.item){const it=cx.find(g.item);return it?graspPoint(it,false):null}
     const v=g.dir?DIRS[g.dir]:[g.f,g.u,g.o];if(!v)return null;
     return F.sh[side].clone().addScaledVector(F.f,v[0]*A).addScaledVector(UP,v[1]*A).addScaledVector(F.out,s*v[2]*A);
   }
-  const goalJP=g=>!g?null:g.item?((cx.find(g.item)?.name||g.item)+'へ手を伸ばしている'):g.dir?DIRJP[g.dir]:'指定した位置(前'+g.f+'・上'+g.u+'・外'+g.o+')へ伸ばしている';
+  const goalJP=g=>!g?null:g.arm?'腕の角度を指定(上げ'+g.arm.elev+'°・向き'+g.arm.az+'°・肘'+g.arm.bend+'°)':g.item?((cx.find(g.item)?.name||g.item)+'へ手を伸ばしている'):g.dir?DIRJP[g.dir]:'指定した位置(前'+g.f+'・上'+g.u+'・外'+g.o+')へ伸ばしている';
   const palmLen=F=>.13*F.arm;
   function graspPoint(it,atHome){   // 物の「つかむ点」の世界座標。足元からの高さの割合 grasp.y(省略は.6)
     const g=it.grasp||{},y=(g.y??.6)*it.h;
@@ -3068,6 +3089,10 @@ function createBodyAction(cx){
   function setPose(p){
     if(!p||typeof p!=='object')return false;
     for(const s of ['left','right'])if(s in p){const v=p[s];   // 文字列なら向きの名前か物のid。{f,u,o} は数値のときだけ
+      if(v&&typeof v==='object'&&(v.arm||['elev','az','bend'].some(k=>k in v))){   // 腕の角度。"+45" は今の角度(指示中ならその値)からの足し引き
+        const a=v.arm||v,F=frame(),cur=S.pose.goal[s]?.arm||(F?armAngles(F,s):{elev:0,az:0,bend:0}),o={};
+        for(const k of ['elev','az','bend']){const x=a[k];o[k]=x==null?cur[k]:typeof x==='string'&&/^[+-]/.test(x.trim())?cur[k]+(+x):+x;if(!Number.isFinite(o[k]))o[k]=cur[k]}
+        o.elev=clampN(o.elev,0,180);o.az=clampN(o.az,-45,135);o.bend=clampN(o.bend,0,150);S.pose.goal[s]={arm:o};continue}
       S.pose.goal[s]=!v||v==='down'?null:typeof v==='string'?(DIRS[v]?{dir:v}:cx.find(v)?{item:v}:S.pose.goal[s]):v.dir&&DIRS[v.dir]?{dir:v.dir}:v.item?{item:v.item}:['f','u','o'].every(k=>Number.isFinite(+(v[k]??0)))?{f:+(v.f??0),u:+(v.u??0),o:+(v.o??0)}:S.pose.goal[s]}
     if('crouch'in p)S.pose.crouch=clampN(+p.crouch||0,0,1);
     if('lean'in p)S.pose.lean=clampN(+p.lean||0,-30,45)*Math.PI/180;
@@ -3117,8 +3142,9 @@ function createBodyAction(cx){
     const parts=[];
     for(const s of ['right','left']){const g=goalJP(S.pose.goal[s]),hd=S.hold?.side===s;
       parts.push(sideJP(s)+'手'+(hd?'で'+S.hold.item.name+'を持ち、':'は')+(S.act&&S.hand===s?'動作中':g||(hd?'提げている':'下ろしている')))}
+    if(F)parts.push('腕の角度 '+['right','left'].map(s=>{const a=armAngles(F,s);return sideJP(s)+': 上げ'+a.elev+'°・向き'+a.az+'°・肘'+a.bend+'°'}).join(' / '));
     if(S.pose.crouch>0||S.cr>.01)parts.push('しゃがみ'+Math.round(S.cr*100)+'%'+(Math.abs(S.cr-S.pose.crouch)>.05?'(→'+Math.round(S.pose.crouch*100)+'%へ動いている)':''));
-    parts.push('上体は'+(lean===0?'まっすぐ':(lean>0?'前へ':'後ろへ')+Math.abs(lean)+'°傾いている')+'(手を伸ばす前傾'+(S.lean*180/Math.PI).toFixed(0)+'°と、重心を整える補正'+(S.counter*180/Math.PI).toFixed(0)+'°の合計)');
+    parts.push('上体は'+(lean===0?'まっすぐ':(lean>0?'前へ':'後ろへ')+Math.abs(lean)+'°傾いている')+'(手を伸ばす前傾'+(Math.round(S.lean*180/Math.PI)||0)+'°と、重心を整える補正'+(Math.round(S.counter*180/Math.PI)||0)+'°の合計)');
     parts.push(Math.abs(yaw)<2?'体は正面のまま':'体は元の向きから'+(yaw>0?'左':'右')+Math.abs(yaw)+'°向いている');
     parts.push('重心は足元の中心から前へ'+(cm.front*100).toFixed(1)+'cm・右へ'+(cm.right*100).toFixed(1)+'cm');
     return {summary:parts.join('、'),data:{crouch:+S.cr.toFixed(2),goals:{left:S.pose.goal.left,right:S.pose.goal.right},leanDeg:lean,yawDeg:yaw,comFrontCm:+(cm.front*100).toFixed(1),comRightCm:+(cm.right*100).toFixed(1),hand,holding:S.hold?S.hold.item.id:null}};
@@ -3215,6 +3241,131 @@ function createVision(o){
   return {step,text,seen:()=>seen.map(r=>({...r,pos:r.pos.toArray()})),events:()=>events.slice(),addSource:f=>sources.push(f),addSensor:s=>{sensors.push(s);return()=>{const i=sensors.indexOf(s);if(i>=0)sensors.splice(i,1)}},cfg};
 }
 return {createVision};})();
+const {createIntegrator}=(()=>{
+// integrator.js — 統合層 v0: 約1秒ごとに、起きた変化が「自分の行動の結果」か「自分ではない(他者・世界)」かを学習で決める(自他の帰属)。
+// 設計: experience_module_design_v0.2.md(段階1)・design/brain_architecture_v0.1.md(段階4)。LLMは呼ばない。
+//   const ig=createIntegrator({now,win:3});
+//   ig.action({sig:'act:lantern',text})    自分の行動(遠心性コピー)。sig=行動の種類:対象
+//   ig.observe({ch:'item:lantern',text,truth:'ai'|'ui'|'auto'|null})   変化の観測。truth は採点専用(学習には使わない)
+//   ig.tick(z) → {z,events}   1秒ごと。z=インナーワールド(状態の要約)。events=この1秒で帰属が決まった変化
+//   ig.profiles() / ig.score() / ig.text()
+// 帰属: チャンネルごとに P(変化|行動sigの後 win秒以内) と、行動していない間の変化の起こりやすさ p0(反事実の代わり)を数える。
+//   agency = (pAの下限 - p0) / pA(下限が p0 を超えるときだけ)。行動の窓が無い変化は 0(自分ではない)。自分が狙った物には生まれつきの仮定あり
+function createIntegrator(o={}){
+  const now=o.now||(()=>Date.now()),W=(o.win??3)*1000,A=o.alpha??.15;
+  const pair=new Map(),base=new Map(),prof=new Map(),open=[],pending=[],recent=[];   // pair: sig|ch → {n,hit,lat,latV}
+  let quiet=0,lastT=null,z=null,ticks=0;const sc={n:0,ok:0};
+  const P=k=>pair.get(k)||pair.set(k,{n:0,hit:0,lat:0,latV:0}).get(k);
+  const B=ch=>base.get(ch)||base.set(ch,{cnt:0}).get(ch);
+  const PR=ch=>prof.get(ch)||prof.set(ch,{seen:0,changes:0,agency:.5}).get(ch);
+  const p0=ch=>{const rate=(B(ch).cnt+.2)/(quiet/1000+20);return 1-Math.exp(-rate*W/1000)};   // 行動していない間の、窓1つ分で変わる確率
+  // 生まれつきの手がかり: 自分が狙った物(sig の対象)と同じ物のチャンネルなら、最初から「変わりやすい」と仮定する(後で経験に上書きされる)
+  const prior=(sig,ch)=>{const tg=sig.split(':')[1];return tg&&ch.split(':').slice(1).join(':')===tg?[3,4]:[0,0]};
+  const pA=(sig,ch)=>{const p=P(sig+'|'+ch),[h0,n0]=prior(sig,ch);return (p.hit+h0+1)/(p.n+n0+2)};
+  const pLow=(sig,ch)=>{const p=P(sig+'|'+ch),[h0,n0]=prior(sig,ch),n=p.n+n0;if(!n)return 0;const ph=(p.hit+h0)/n,z=1.28,z2=z*z;   // ウィルソンの下限(80%): 数が少ないうちは控えめに
+    return Math.max(0,(ph+z2/(2*n)-z*Math.sqrt(ph*(1-ph)/n+z2/(4*n*n)))/(1+z2/n))};
+  function action(a){const t=a.t??now();open.push({sig:String(a.sig),text:a.text||a.sig,t,hits:new Map()})}
+  function observe(e){
+    const t=e.t??now(),ch=String(e.ch),win=open.filter(w=>t-w.t<=W&&t>=w.t-200);PR(ch).changes++;   // 200ms: 行動の指令と同時に起きた変化も、その行動の窓に入れる
+    if(!win.length)B(ch).cnt++;   // 行動していない間の変化 → 反事実の手がかり
+    for(const w of win)if(!w.hits.has(ch))w.hits.set(ch,t-w.t);
+    let best=null,ag=0;
+    for(const w of win){const a=pA(w.sig,ch),lo=pLow(w.sig,ch),b=p0(ch),g=lo>b?(lo-b)/a:0;if(g>ag){ag=Math.min(1,g);best=w}}   // 確かに「行動の後のほうが変わりやすい」と言える分だけを自分の寄与にする
+    const ev={ch,text:e.text||ch,t,agency:+ag.toFixed(2),cause:best?best.text:null,truth:e.truth??null,self:ag>=.5};
+    if(ev.truth){sc.n++;if(ev.self===(ev.truth==='ai'))sc.ok++}
+    const pr=PR(ch);pr.agency+=(ag-pr.agency)*A;
+    pending.push(ev);recent.push(ev);if(recent.length>30)recent.shift();return ev;
+  }
+  function tick(snap){
+    const t=now();if(lastT!=null&&!open.some(w=>t-w.t<=W))quiet+=t-lastT;lastT=t;
+    for(let i=open.length-1;i>=0;i--){const w=open[i];if(t-w.t<=W)continue;   // 窓が閉じた: 全チャンネルについて「変わったか」を数える
+      for(const ch of prof.keys()){const p=P(w.sig+'|'+ch);p.n++;if(w.hits.has(ch)){p.hit++;const l=w.hits.get(ch)/1000;p.lat+=(l-p.lat)*(p.hit===1?1:A);p.latV+=((l-p.lat)**2-p.latV)*A}}
+      open.splice(i,1)}
+    ticks++;if(snap?.channels)for(const ch of snap.channels)PR(ch).seen++;   // 常時性: そのチャンネルが使えた時間の割合
+    if(snap)z={...snap,t};
+    const events=pending.splice(0);return {z,events};
+  }
+  function profiles(){   // チャンネルの性格: ゲイン(行動すると変わる確率の最大)・遅れ・排他性(自分が原因の割合)・常時性(使える時間の割合)
+    return [...prof.entries()].map(([ch,pr])=>{
+      let g=0,lat=null,latSd=null,sig=null;
+      for(const [k,p] of pair){const [s,c]=k.split('|');if(c!==ch||p.n<1)continue;const v=(p.hit+1)/(p.n+2);if(v>g){g=v;sig=s;lat=p.hit?p.lat:null;latSd=p.hit>1?Math.sqrt(Math.max(0,p.latV)):null}}
+      return {ch,gain:+g.toFixed(2),by:sig,latency:lat==null?null:+lat.toFixed(2),latencySd:latSd==null?null:+latSd.toFixed(2),exclusive:+pr.agency.toFixed(2),constancy:+Math.min(1,pr.seen/Math.max(1,ticks)).toFixed(2),changes:pr.changes};
+    });
+  }
+  function text(sec=60){   // LLMへ: 最近の「自分が起こした変化」と「予想外の変化(自分ではない)」
+    const t=now(),r=recent.filter(e=>t-e.t<sec*1000);if(!r.length)return '';
+    const ag=e=>Math.round((t-e.t)/1000)+'秒前 '+e.text+'(自分の寄与'+e.agency.toFixed(2)+')';
+    const me=r.filter(e=>e.self).slice(-3),ot=r.filter(e=>!e.self).slice(-3),L=['【インナーワールド】(統合層が、起きた変化を自分のせいか学習して見分けた結果。ラベルは使わず、自分の行動の後に変わりやすいかで判断)'];
+    if(me.length)L.push('自分が起こした変化: '+me.map(ag).join(' / '));
+    if(ot.length)L.push('予想外の変化(自分ではない): '+ot.map(ag).join(' / '));
+    return L.join('\n');
+  }
+  // 学習の保存と復元(数えた回数・反事実の手がかり・性格・採点)。窓や直近の出来事は保存しない
+  function dump(){return {v:1,pair:[...pair],base:[...base],prof:[...prof],quiet,ticks,sc:{...sc}}}
+  function load(d){
+    if(!d||d.v!==1)return false;
+    for(const [m,a] of [[pair,d.pair],[base,d.base],[prof,d.prof]]){m.clear();for(const [k,v] of a||[])m.set(k,{...v})}
+    quiet=+d.quiet||0;ticks=+d.ticks||0;sc.n=+d.sc?.n||0;sc.ok=+d.sc?.ok||0;return true;
+  }
+  function reset(){pair.clear();base.clear();prof.clear();quiet=0;ticks=0;sc.n=0;sc.ok=0;recent.length=0;open.length=0;pending.length=0}
+  return {action,observe,tick,profiles,text,dump,load,reset,score:()=>({...sc,rate:sc.n?+(sc.ok/sc.n).toFixed(2):null}),recent:()=>recent.slice(),z:()=>z,lastSurprise:()=>recent.filter(e=>!e.self).slice(-1)[0]?.t||0,lastEvent:()=>recent.slice(-1)[0]?.t||0};
+}
+return {createIntegrator};})();
+const {createAffect}=(()=>{
+// affect.js — 扁桃体(気分・好き嫌い)と視床下部(欲求)。出来事で気分が揺れ、時間で欲求が溜まる。LLMは呼ばない。
+//   const af=createAffect({now});
+//   af.appraise({kind,target?,w?})   出来事の評価。kind: praise / scold / success / fail / surprise / agency / novel / user / expressed
+//   af.step(dt,{moving,userIdle,busy})   毎秒。気分は落ち着きへ戻り、欲求は時間・動き・やり取りで上下する
+//   af.emotions() → {happy,angry,sad,surprised,relaxed}(表情の土台) / af.mood() / af.drives() / af.want() → 一番強い欲求(しきい値以上)
+//   af.satisfy(drive,amount) / af.text() / af.dump() / af.load()
+const DRIVE_JP={boredom:'退屈',curiosity:'好奇心',fatigue:'疲れ',social:'人恋しさ'};
+const APPRAISE={   // 出来事 → [快(valence)の変化, 覚醒(arousal)の変化, 好き嫌いの変化]
+  praise:[.35,.15,.3],scold:[-.35,.05,-.2],success:[.12,.05,.1],fail:[-.12,.1,-.05],surprise:[0,.35,0],agency:[.05,.02,.03],novel:[.05,.2,.05],user:[.08,.1,0],
+};
+function createAffect(o={}){
+  const now=o.now||(()=>Date.now()),c=(v,a,b)=>Math.min(b,Math.max(a,v));
+  const BASE={v:.15,a:.3};let m={v:BASE.v,a:BASE.a,sp:0};   // sp=驚きの名残(すぐ消える)
+  const d={boredom:.2,curiosity:.4,fatigue:0,social:.2};const likes=new Map();const log=[];
+  function appraise(e){
+    const k=APPRAISE[e.kind],w=e.w??1;
+    if(e.kind==='expressed'&&e.emotions){   // 大脳(LLM)が表した感情にも少し引っぱられる
+      const em=e.emotions;m.v=c(m.v+.08*((em.happy||0)+(em.relaxed||0)*.5-(em.sad||0)-(em.angry||0)*.7),-1,1);m.a=c(m.a+.05*((em.surprised||0)+(em.angry||0)+(em.happy||0)*.3-(em.relaxed||0)),0,1);return}
+    if(!k)return;
+    m.v=c(m.v+k[0]*w,-1,1);m.a=c(m.a+k[1]*w,0,1);if(e.kind==='surprise')m.sp=c(m.sp+.6*w,0,1);
+    if(e.target&&k[2])likes.set(e.target,c((likes.get(e.target)||0)+k[2]*w,-1,1));
+    if(e.kind==='novel'||e.kind==='surprise')d.curiosity=c(d.curiosity+.15*w,0,1);
+    if(e.kind==='user'||e.kind==='praise'||e.kind==='scold'){d.social=c(d.social-.5,0,1);d.boredom=c(d.boredom-.3,0,1)}
+    if(e.kind==='success'||e.kind==='agency')d.boredom=c(d.boredom-.08*w,0,1);
+    log.push({t:now(),kind:e.kind,target:e.target||null});if(log.length>20)log.shift();
+  }
+  function step(dt,x={}){
+    const k=1-Math.exp(-dt/60);m.v+=(BASE.v-m.v)*k;m.a+=(BASE.a+.25*d.curiosity-.2*d.fatigue-m.a)*k;m.sp*=Math.exp(-dt/2.5);   // 気分は1分ほどで落ち着きへ
+    const quiet=(x.userIdle||0)>20&&!x.moving&&!x.busy;
+    d.boredom=c(d.boredom+(quiet?dt/150:-dt/300),0,1);                 // 何も起きないと約2.5分で退屈が満ちる
+    d.curiosity=c(d.curiosity+dt/900,0,1);                               // 好奇心は15分ほどかけてゆっくり湧く(新しい物・予想外で跳ねる)
+    d.fatigue=c(d.fatigue+(x.moving?dt/240:-dt/120),0,1);                // 動き続けると疲れ、休むと戻る
+    d.social=c(d.social+((x.userIdle||0)>60?dt/300:0),0,1);              // しばらく話さないと人恋しくなる
+  }
+  function emotions(){   // 気分(快・覚醒)を表情の割合へ。驚きの名残は surprised に
+    const v=m.v,a=m.a,pos=Math.max(0,v),neg=Math.max(0,-v);
+    return {happy:+(pos*c((a-.15)/.5,0,1)).toFixed(2),relaxed:+(pos*c((.6-a)/.4,0,1)+d.fatigue*.2).toFixed(2),sad:+(neg*c((.6-a)/.4,0,1)).toFixed(2),angry:+(neg*c((a-.45)/.4,0,1)).toFixed(2),surprised:+c(m.sp,0,1).toFixed(2)};
+  }
+  function want(th=.75){let best=null;for(const [k,v] of Object.entries(d))if(v>=th&&(!best||v>best.v))best={drive:k,v,jp:DRIVE_JP[k]};return best}
+  function satisfy(k,amt=.5){if(k in d)d[k]=c(d[k]-amt,0,1)}
+  const moodJP=()=>{const e=emotions(),top=Object.entries(e).sort((a,b)=>b[1]-a[1])[0];const JP={happy:'うれしい',relaxed:'おだやか',sad:'さみしい',angry:'いらいら',surprised:'驚いている'};return top[1]>=.15?JP[top[0]]:'ふつう'};
+  function text(){
+    const lv=v=>v>=.75?'高い':v>=.45?'中くらい':'低い',lk=[...likes].filter(([,v])=>Math.abs(v)>=.2).sort((a,b)=>b[1]-a[1]).slice(0,4);
+    const L=['【気分と欲求】(体の内側の状態。表情・声の調子・しぐさ・話題に自然ににじませてよい。欲求が高いときは自分から提案・行動してもよい)'];
+    L.push('気分: '+moodJP()+'(快'+m.v.toFixed(2)+'・覚醒'+m.a.toFixed(2)+')');
+    L.push('欲求: '+Object.entries(d).map(([k,v])=>DRIVE_JP[k]+v.toFixed(2)+'('+lv(v)+')').join(' / '));
+    if(lk.length)L.push('好き嫌い: '+lk.map(([id,v])=>(o.nameOf?.(id)||id)+(v>0?'(好き':'(苦手')+v.toFixed(1)+')').join(' / '));
+    return L.join('\n');
+  }
+  return {appraise,step,emotions,want,satisfy,text,mood:()=>({...m}),drives:()=>({...d}),likes:()=>Object.fromEntries(likes),recent:()=>log.slice(),
+    dump:()=>({v:1,m:{...m},d:{...d},likes:[...likes]}),load(s){if(!s||s.v!==1)return false;Object.assign(m,s.m||{});Object.assign(d,s.d||{});likes.clear();for(const [k,v] of s.likes||[])likes.set(k,v);return true},
+    DRIVE_JP};
+}
+return {createAffect};})();
 const BodyImage=(()=>{const {reader,writer}=createBodyImage();try{writer.load(JSON.parse(store.get('bodyImage','null')))}catch{}
   let tm=0;reader.on(()=>{clearTimeout(tm);tm=setTimeout(()=>{try{store.set('bodyImage',JSON.stringify(reader.toJSON()))}catch{}},1500)});
   return {reader,writer}})();
@@ -3239,13 +3390,16 @@ function parseBodyPose(o){
     if(typeof v==='string')v=v.trim().toLowerCase();
     if(v==null||v===''||v===false||POSE_DOWN.includes(v)){out[s]=null;n++;continue}
     if(typeof v==='string'){if(POSE_DIR[v]){out[s]={dir:POSE_DIR[v]};n++}else if(World.find(v)){out[s]={item:v};n++}else poseUnread(s,v);continue}
+    if(typeof v==='object'&&(v.arm||['elev','az','bend'].some(k=>k in v))){const a=v.arm||v,o2={};let ok=true;   // 腕の角度(数値、または "+45" のような足し引き)
+      for(const k of ['elev','az','bend'])if(k in a){const x=a[k];if(Number.isFinite(+x)&&!(typeof x==='string'&&/^[+-]/.test(x.trim())))o2[k]=+x;else if(typeof x==='string'&&/^[+-]\d+(\.\d+)?$/.test(x.trim()))o2[k]=x.trim();else ok=false}
+      if(ok&&Object.keys(o2).length){out[s]={arm:o2};n++}else poseUnread(s,v);continue}
     if(typeof v==='object'&&['f','u','o'].some(k=>Number.isFinite(+v[k]))){out[s]={f:+c(+v.f||0,-1,1).toFixed(2),u:+c(+v.u||0,-1,1).toFixed(2),o:+c(+v.o||0,-1,1).toFixed(2)};n++}
     else poseUnread(s,v);
   }
   for(const k of ['crouch','lean','turn'])if(k in o&&Number.isFinite(+o[k])){out[k]=+o[k];n++}
   return n?out:null;
 }
-const poseLabel=p=>Object.entries(p).map(([k,v])=>({left:'左手',right:'右手',crouch:'しゃがみ',lean:'傾き',turn:'向き'}[k])+':'+(v==null?'下ろす':typeof v==='object'?(v.dir||v.item||'前'+v.f+'上'+v.u+'外'+v.o):v)).join(' ');
+const poseLabel=p=>Object.entries(p).map(([k,v])=>({left:'左手',right:'右手',crouch:'しゃがみ',lean:'傾き',turn:'向き'}[k])+':'+(v==null?'下ろす':typeof v==='object'?(v.arm?'角度('+['elev','az','bend'].filter(x=>x in v.arm).map(x=>({elev:'上げ',az:'向き',bend:'肘'}[x])+v.arm[x]).join(' ')+')':v.dir||v.item||'前'+v.f+'上'+v.u+'外'+v.o):v)).join(' ');
 BrainExt.push({key:'body',
   parse(r){
     let o=r;if(typeof r==='string'){const m=r.trim().match(/^([a-z]+)[\s:：]*(.*)$/i);o=m?{verb:m[1],target:m[2]}:null}
@@ -3257,8 +3411,8 @@ BrainExt.push({key:'body',
     return {verb,target:verb==='take'||verb==='reach'?target:'',hand,pose};
   },
   label:v=>'身体: '+[v.verb?v.verb+(v.target?' '+v.target:''):'',v.pose?poseLabel(v.pose):''].filter(Boolean).join(' / '),
-  hint:()=>' 身体操作: 返答JSONの任意項目 body で、自分の手で物を扱えます。形式 {"verb":"take","target":"物のid"}(手を指定するなら "hand":"right"|"left")。verb: take=取る / putback=持っている物を元の場所へ戻す / reach=手を伸ばす(伸ばしたまま保つ。持っている物を target にすると、持ったまま前へ差し出す) / rest=待機ポーズに戻る。姿勢も同じ body に書けます(verb と一緒でも、姿勢だけでも可): "right"/"left"=手の行き先("front"前へ差し出す/"up"上へ掲げる/"side"横へ広げる/"chest"胸の前/"forward_up"斜め上/"low"前の下の方/"down"楽に下ろす/物のid/{"f":前,"u":上,"o":外}を腕の長さの割合-1〜1で)、"crouch"=しゃがむ深さ0〜1(0で立つ)、"lean"=上体の傾き(度、前が+)、"turn"=体の向き(度、左が+)。例 {"right":"up","crouch":0.5}。決まった待機の形はなく、姿勢は次の指示まで保たれます。自分の気持ちや話に合わせて自由に体を動かしてください。床の物は、しゃがんでから手を伸ばします。腕や重心の細かい計算は体の動作モジュールが自分で行い、終わると結果が下の【身体イメージ】に載ります(読み取り専用で、あなたは書き換えられません)。届かない物は「届かない」と報告されます。操作のあとの言葉は、報告の内容に合わせてください。いまの体の様子は【身体イメージ】に載ります。',
-  hintShort:()=>'身体操作は body:{"verb":"take|putback|reach|rest","target":"id"} / 姿勢 body:{"right":"front|up|side|chest|down|id","left":…,"crouch":0〜1,"lean":度,"turn":度}(保持される)。',
+  hint:()=>' 身体操作: 返答JSONの任意項目 body で、自分の手で物を扱えます。形式 {"verb":"take","target":"物のid"}(手を指定するなら "hand":"right"|"left")。verb: take=取る / putback=持っている物を元の場所へ戻す / reach=手を伸ばす(伸ばしたまま保つ。持っている物を target にすると、持ったまま前へ差し出す) / rest=待機ポーズに戻る。姿勢も同じ body に書けます(verb と一緒でも、姿勢だけでも可): "right"/"left"=手の行き先("front"前へ差し出す/"up"上へ掲げる/"side"横へ広げる/"chest"胸の前/"forward_up"斜め上/"low"前の下の方/"down"楽に下ろす/物のid/{"f":前,"u":上,"o":外}を腕の長さの割合-1〜1で)、"crouch"=しゃがむ深さ0〜1(0で立つ)、"lean"=上体の傾き(度、前が+)、"turn"=体の向き(度、左が+)。例 {"right":"up","crouch":0.5}。腕の角度でも書けます: {"right":{"elev":90,"az":90,"bend":0}}(elev=腕を上げる角度 0下・90水平・180真上、az=向き 0前・90横、bend=肘の曲げ 0まっすぐ)。"+45" のように書くと今の角度からの足し引き(例 {"left":{"elev":"+45"}})。今の角度は【身体イメージ】の「腕の角度」にあります。角度や「まっすぐ」「水平」を頼まれたらこの形を使ってください。決まった待機の形はなく、姿勢は次の指示まで保たれます。自分の気持ちや話に合わせて自由に体を動かしてください。床の物は、しゃがんでから手を伸ばします。腕や重心の細かい計算は体の動作モジュールが自分で行い、終わると結果が下の【身体イメージ】に載ります(読み取り専用で、あなたは書き換えられません)。届かない物は「届かない」と報告されます。操作のあとの言葉は、報告の内容に合わせてください。いまの体の様子は【身体イメージ】に載ります。',
+  hintShort:()=>'身体操作は body:{"verb":"take|putback|reach|rest","target":"id"} / 姿勢 body:{"right":"front|up|side|chest|down|id","left":…,"crouch":0〜1,"lean":度,"turn":度}(保持される)。腕の角度は "right":{"elev":度,"az":度,"bend":度}("+45"で足し引き)。',
 });
 Bus.on('brain:out',o=>{if(!o.body)return;if(o.body.pose)BodyAct.pose(o.body.pose);if(o.body.verb)BodyAct.run(o.body)});
 // 身体イメージ(状態): 視床を通って大脳へ。体のソフトの版も添える
@@ -3269,21 +3423,35 @@ BrainExt.push({key:'bodyimg',state:true,base:.9,changedAt:()=>BodyImage.reader.g
 // 脳幹へ: 釣り合いが取れない姿勢が続いたら、待機ポーズへ戻る反射
 Bus.on('body:strain',d=>Stem.fire('balance',{src:'body',why:d.why}));
 // 言ったのに動いていない: 返事が体を動かすと言っているのに body が無いとき、経験ログと画面に残す(次の返事でAIが気づいてやり直せる。API消費なし)
-const SAY_MOVE=/(上げ|あげ|挙げ|下ろ|おろ|戻し|もどし|戻す|しゃが|かが[んめ]|立ち上が|立った|立つね|掲げ|伸ばし|のばし|差し出|広げ|構え)/;
+const SAY_MOVE=/(上げ|あげ|挙げ|下ろ|おろ|戻し|もどし|戻す|しゃが|かが[んめ]|立ち上が|立った|立つね|掲げ|伸ばし|のばし|差し出|広げ|構え|調整|角度|まっすぐ|水平|斜め)/;
+const ARM_GESTURES=['wave'];   // 腕そのものを動かす動作(これがあれば言葉どおりとみなす)。頷く・首かしげ等は腕を動かさない
 Bus.on('brain:out',o=>{
-  if(o.body||o.plan?.length||(o.gesture&&o.gesture!=='none')||!vrm)return;
+  if(o.body||o.plan?.length||ARM_GESTURES.includes(o.gesture)||!vrm)return;
   const m=String(o.speech||'').match(SAY_MOVE);if(!m)return;
   Experience.note('ai','自分は「'+String(o.speech).slice(0,30)+'」と言ったが、body を書かなかったので体は動いていない');
-  bubble('sys','身体: 返事では「'+m[1]+'…」と言っていますが、体への指示(body)が無かったので動いていません');
+  bubble('sys','身体: 返事では「'+m[1]+'…」と言っていますが、体への指示(body)が無かったので動いていません'+($('bodyRetry')?.checked?'。体への指示だけを聞き直します':''));
+  if($('bodyRetry')?.checked)bodyRetry(o);
 });
+// ③ 取りこぼしの自動やり直し(任意・標準OFF・API1回): 体への指示だけをもう一度聞く
+async function bodyRetry(o){
+  try{
+    const ext=BrainExt.find(e=>e.key==='body'),sys='あなたはVRMアバターの体を持っています。'+ext.hint()+'\n'+BodyImage.reader.text()+'\nJSONオブジェクトだけを返す。形式: {"body":{...}}';
+    const raw=await BrainRouter.generate({messages:[{role:'user',text:'直前のあなたの返事「'+String(o.speech).slice(0,80)+'」では体を動かすと言いましたが、body が無かったので体は動いていません。その言葉どおりに動く body だけを返してください。'}],system:sys,json:true,tag:'bodyfix'});
+    const v=ext.parse(parseJsonObject(raw).value?.body);
+    if(!v){Bus.emit('error','聞き直しても体への指示を読めませんでした');return}
+    if(v.pose)BodyAct.pose(v.pose);if(v.verb)BodyAct.run(v);
+    bubble('sys','身体(聞き直し): '+ext.label(v));Experience.note('ai','聞き直して体を動かした: '+ext.label(v));
+  }catch(e){Bus.emit('error','体の聞き直しに失敗: '+(e.message||e))}
+}
 Bus.on('body:result',r=>{
   Board.set('body:last',r.text,'body');bubble('sys','身体: '+r.text+(r.ok?'':'(失敗)'),r.summary);
   if(r.ok&&$('bodyReport')?.checked)Bus.emit('user:input',{text:'【身体からの報告】'+r.text+'。'+r.summary,source:'body'});   // 任意: 完了をAIに伝えて返事をもらう
 });
 (()=>{ // 身体パネル(世界の一覧のすぐ下)
-  const box=document.createElement('div');box.style.cssText='margin-top:8px;font-size:12px';box.innerHTML='<div class="row" style="gap:6px;flex-wrap:wrap"><button type="button" id="bodyPut">持ち物を戻す</button><button type="button" id="bodyRest">待機ポーズに戻る</button><button type="button" id="bodyCrouch">しゃがむ</button><button type="button" id="bodyStand">立つ</button><label style="margin:0"><input type="checkbox" id="bodyReport"> 動作完了をAIに知らせて返事をもらう(API消費あり)</label></div><pre id="bodyImg" style="white-space:pre-wrap;color:var(--dim);margin:6px 0 0"></pre>';
+  const box=document.createElement('div');box.style.cssText='margin-top:8px;font-size:12px';box.innerHTML='<div class="row" style="gap:6px;flex-wrap:wrap"><button type="button" id="bodyPut">持ち物を戻す</button><button type="button" id="bodyRest">待機ポーズに戻る</button><button type="button" id="bodyCrouch">しゃがむ</button><button type="button" id="bodyStand">立つ</button><label style="margin:0"><input type="checkbox" id="bodyReport"> 動作完了をAIに知らせて返事をもらう(API消費あり)</label><label style="margin:0"><input type="checkbox" id="bodyRetry"> 体を動かすと言ったのに指示が無いとき、聞き直す(API1回)</label></div><pre id="bodyImg" style="white-space:pre-wrap;color:var(--dim);margin:6px 0 0"></pre>';
   $('worldList').insertAdjacentElement('afterend',box);
   $('bodyPut').addEventListener('click',()=>BodyAct.run({verb:'putback'}));$('bodyRest').addEventListener('click',()=>BodyAct.run({verb:'rest'}));
+  $('bodyRetry').checked=store.get('bodyRetry','0')==='1';$('bodyRetry').addEventListener('change',()=>store.set('bodyRetry',$('bodyRetry').checked?'1':'0'));
   $('bodyCrouch').addEventListener('click',()=>BodyAct.pose({crouch:.8}));$('bodyStand').addEventListener('click',()=>BodyAct.pose({crouch:0}));
   const show=()=>{const t=BodyImage.reader.text(),n=World.items.filter(i=>i.id!=='avatar'&&!i.grasp).map(i=>i.name);
     $('bodyImg').textContent=(t||'(体を読み込むと、身体イメージが表示されます)')+(n.length?'\n※つかむ位置の宣言が無い物: '+n.join('、')+'(高さの60%をつかみます。GLBに asset.extras.grasp を書くと正確になります)':'')};
@@ -3333,6 +3501,110 @@ for(const [id,part,layer] of [['BrainRouter','大脳(熟考)','cortex'],['Reflex
   ['Motion','小脳(動作)','coord'],['Sequencer','小脳(動作の列)','coord'],['BodyAct','小脳(身体操作・釣り合い)','coord'],['Gaze','小脳(視線)','coord'],
   ['Speech','言語野(声)','coord'],['Listener','言語野(聞き役)','coord'],['ASR','言語野(認識)','coord'],['Stem','脳幹(反射)','stem']])Anatomy.add(id,part,layer);
 
+// ===== 統合層 v0(約1秒ごと): 起きた変化を「自分のせいか」学習で見分け、インナーワールド(Z(t))を黒板 inner に置く =====
+// 入力: 自分の行動(brain:out の act/body/gesture/plan、脳幹の反射)= 遠心性コピー / 観測(物・環境・物の位置・体・ユーザーの発話)。
+// 「誰が」(ai/ui/auto)のラベルは採点だけに使う。LLMには視床を通して【インナーワールド】を渡す(予想外の変化ほど優先)。LLMは呼ばない
+const Integrator=(()=>{
+  const ig=createIntegrator({win:3}),lastObs=new Map();
+  try{if(ig.load(JSON.parse(store.get('integrator','null'))))console.log('統合層: 前回までの学習を読み込みました')}catch{}
+  const save=()=>{try{store.set('integrator',JSON.stringify(ig.dump()))}catch(e){console.warn('統合層の保存に失敗',e)}};
+  setInterval(save,30000);addEventListener('pagehide',save);document.addEventListener('visibilitychange',()=>{if(document.visibilityState==='hidden')save()});
+  Backup.add({key:'integrator',label:'統合層の学習',count:d=>'チャンネル'+(d?.prof?.length||0)+'件',export:()=>ig.dump(),import:d=>{ig.load(d);save()}});
+  const TRUTH={ai:'ai',ui:'ui',auto:'auto'};
+  const obs=(ch,text,truth=null)=>{const t=Date.now();if(t-(lastObs.get(ch)||0)<1000)return;lastObs.set(ch,t);setTimeout(()=>ig.observe({ch,text,truth,t}),0)};   // つまみを動かす間の連続は1件に。観測は一拍おいて渡す(同じ返答の中で行動の記録が後になっても、窓に入るように)
+  Bus.on('brain:out',o=>{
+    for(const a of o.act||[])ig.action({sig:'act:'+a.target,text:'操作('+(a.target==='env'?'環境':World.find(a.target)?.name||a.target)+'→'+(a.action||'つまみ')+')'});
+    if(o.body?.verb)ig.action({sig:'body:'+(o.body.target||o.body.verb),text:'体('+o.body.verb+(o.body.target?' '+o.body.target:'')+')'});
+    if(o.body?.pose)ig.action({sig:'body:pose',text:'姿勢('+poseLabel(o.body.pose)+')'});
+    if(o.plan?.length)ig.action({sig:'plan',text:'動作の列'});else if(o.gesture&&o.gesture!=='none')ig.action({sig:'gesture:'+o.gesture,text:'動作('+o.gesture+')'});
+  });
+  Bus.on('reflex:balance',()=>ig.action({sig:'body:rest',text:'反射(待機ポーズへ)'}));
+  Bus.on('item:changed',e=>{if(['init','restore','load'].includes(e.by))return;const it=World.find(e.id);if(it)obs('item:'+e.id,it.name+'が'+(it.ctl?.stateLabel||'変化'),TRUTH[e.by]||null)});
+  Bus.on('env:changed',e=>{if(e.by==='init')return;obs('env','環境が'+e.text,TRUTH[e.by]||null)});
+  Bus.on('vision:event',e=>{if(e.kind==='moved')obs('pos:'+e.id,e.name+'が動いた')});
+  Bus.on('body:result',r=>{if(r.ok)obs('body','体: '+r.text)});
+  Bus.on('user:input',e=>{if(e?.source!=='body'&&e?.source!=='affect')obs('user','相手が話しかけた','ui')});
+  function snapshot(){   // インナーワールド Z(t): 自分・物・相手・世界の、いまの要約
+    const img=BodyImage.reader.get(),st=BodyAct.state();
+    const objs=World.items.filter(i=>i.id!=='avatar').map(i=>{const r=img.reachable.find(x=>x.id===i.id);const p=i.group.position;
+      return {id:i.id,name:i.name,state:i.ctl?.stateLabel||null,pos:[+p.x.toFixed(2),+p.y.toFixed(2),+p.z.toFixed(2)],reach:r?r.reachable:null,held:st.holding===i.id}});
+    const channels=['env','body','user',...objs.flatMap(o=>[...(World.find(o.id)?.ctl?['item:'+o.id]:[]),'pos:'+o.id])];
+    return {channels,self:{holding:st.holding,busy:st.busy,pose:img.pose?.summary||null},objects:objs,others:{userSpeaking:!!Board.get('userSpeaking')},world:{env:Env.text()}};
+  }
+  setInterval(()=>{const {z,events}=ig.tick(snapshot());Board.set('inner',z,'integrator');for(const e of events)Bus.emit('integrate:event',e);Bus.emit('integrate:tick',z)},1000);
+  BrainExt.push({key:'inner',state:true,base:.6,changedAt:()=>ig.lastEvent(),boost:()=>{const t=ig.lastSurprise();return t?.3*Math.exp(-(Date.now()-t)/30000):0},parse:()=>null,
+    hint:()=>{const t=ig.text();return t?'\n\n'+t:''},hintShort:()=>ig.text().replace(/\n/g,' ').replace(/^【インナーワールド】\([^)]*\)/,'自他:')});
+  Anatomy.add('Integrator','統合層(因果・自他の帰属・インナーワールド)','integrate');
+  ig.save=save;return ig;
+})();
+(()=>{ // 経験パネル: 統合層の採点とチャンネルの性格
+  const box=document.createElement('div');box.style.cssText='font-size:12px;margin-top:6px';$('expBox').appendChild(box);
+  const CH=ch=>ch==='env'?'環境':ch==='body'?'体':ch==='user'?'相手の発話':ch.startsWith('item:')?(World.find(ch.slice(5))?.name||ch.slice(5))+'の状態':ch.startsWith('pos:')?(World.find(ch.slice(4))?.name||ch.slice(4))+'の位置':ch;
+  const f=v=>v==null?'—':v;
+  const draw=()=>{const s=Integrator.score(),P=Integrator.profiles();
+    box.innerHTML='<div style="color:var(--dim)">統合層(自他の帰属): '+(s.n?'正答率 '+Math.round(s.rate*100)+'%('+s.n+'件、ラベルは採点だけに使用)':'まだ採点できる変化がありません')+'</div>';
+    if(!P.length)return;const tb=document.createElement('table');tb.style.cssText='width:100%;border-collapse:collapse;margin-top:2px';
+    tb.innerHTML='<tr style="color:var(--dim)"><th align=left>チャンネル</th><th>ゲイン</th><th>遅れs</th><th>排他性</th><th>常時性</th><th>回数</th></tr>'+P.map(p=>'<tr><td>'+CH(p.ch)+'</td><td align=center title="'+(p.by||'')+'">'+p.gain+'</td><td align=center>'+f(p.latency)+'</td><td align=center>'+p.exclusive+'</td><td align=center>'+p.constancy+'</td><td align=center>'+p.changes+'</td></tr>').join('');
+    box.appendChild(tb)};
+  const rs=document.createElement('button');rs.type='button';rs.textContent='統合層の学習を消す';rs.style.marginTop='4px';
+  rs.addEventListener('click',()=>{Integrator.reset();Integrator.save();draw()});box.after(rs);
+  Bus.on('integrate:tick',draw);draw();
+})();
+
+// ===== 扁桃体・視床下部(感情と欲求): 出来事で気分が揺れ、時間で欲求が溜まる。表情・姿勢ににじみ、欲求が高いと自分から動く =====
+// 表情 = 大脳(LLM)が表した感情(10秒ほどで薄れる)と、内側の気分の土台の重ね合わせ。姿勢 = 疲れ・気分で少し前かがみ/胸を張る、退屈でそわそわ
+const Affect=(()=>{
+  const af=createAffect({nameOf:id=>World.find(id)?.name||id});
+  try{af.load(JSON.parse(store.get('affect','null')))}catch{}
+  const save=()=>{try{store.set('affect',JSON.stringify(af.dump()))}catch{}};
+  setInterval(save,30000);addEventListener('pagehide',save);
+  Backup.add({key:'affect',label:'感情と欲求',count:d=>'好き嫌い'+(d?.likes?.length||0)+'件',export:()=>af.dump(),import:d=>{af.load(d);save()}});
+  let lastInput=Date.now(),lastTarget=null,lastTargetT=0,lastAct=0,lastTalk=0;
+  const tgt=id=>{if(id){lastTarget=id;lastTargetT=Date.now()}},recentTarget=()=>Date.now()-lastTargetT<20000?lastTarget:null;
+  const PRAISE=/(いいね|すごい|ありがと|上手|じょうず|かわいい|可愛い|えらい|好き|素敵|最高|ナイス|good|nice)/i,SCOLD=/(だめ|ダメ|違う|ちがう|やめて|下手|へた|嫌い|きらい|うるさい)/;
+  Bus.on('user:input',e=>{if(e?.source==='body'||e?.source==='affect')return;lastInput=Date.now();const t=String(e?.text||'');
+    af.appraise({kind:'user'});if(PRAISE.test(t))af.appraise({kind:'praise',target:recentTarget()});else if(SCOLD.test(t))af.appraise({kind:'scold',target:recentTarget()})});
+  Bus.on('brain:out',o=>{af.appraise({kind:'expressed',emotions:o.emotions});for(const a of o.act||[])tgt(a.target);tgt(o.body?.target)});
+  Bus.on('body:result',r=>{af.appraise({kind:r.ok?'success':'fail',target:r.target||null});tgt(r.target)});
+  Bus.on('integrate:event',e=>af.appraise({kind:e.self?'agency':'surprise',w:e.self?1:.7}));
+  Bus.on('vision:event',e=>{if(e.kind==='new')af.appraise({kind:'novel',target:e.id})});
+  // 欲求が高いとき、自分から動く(APIなし)。人恋しさで話しかけるのは任意(API・3分に1回まで)
+  function spontaneous(idle){
+    if(!$('affectAuto')?.checked)return;const w=af.want(),t=Date.now();
+    if(!w||Voice.speaking||BodyAct.busy()||idle<20||t-lastAct<25000)return;lastAct=t;
+    const note=s=>{Experience.note('ai',s);Bus.emit('affect:act',{drive:w.drive,text:s})};
+    if(w.drive==='boredom'){   // 腕を適当に動かしてみる(運動バブリング)。統合層には自分の行動として伝わり、反事実の学習になる
+      const g=BodyAct.posture().data.goals,hold=BodyAct.holding()?BodyAct.state():null,side=['right','left'].find(s=>!g[s]&&!(hold&&BodyAct.posture().data.hand===s))||null;if(!side)return;
+      const r=(a,b)=>Math.round(a+Math.random()*(b-a)),arm={elev:r(20,150),az:r(0,100),bend:r(0,90)};
+      Integrator.action({sig:'body:babble',text:'自分で試した腕の動き'});BodyAct.pose({[side]:{arm}});
+      setTimeout(()=>{const cur=BodyAct.posture().data.goals[side];if(cur?.arm&&cur.arm.elev===arm.elev&&cur.arm.az===arm.az)BodyAct.pose({[side]:null})},3000);
+      af.satisfy('boredom',.4);note('退屈なので、'+(side==='right'?'右':'左')+'腕を動かしてみた');
+    }else if(w.drive==='curiosity'){   // 気になる物を見に行く(視線)
+      const s=Vision.seen();if(!s.length){af.satisfy('curiosity',.2);return}const it=s[Math.floor(Math.random()*s.length)];
+      Gaze.look(it.id);setTimeout(()=>Gaze.look('camera'),3500);af.satisfy('curiosity',.35);note('気になって'+it.name+'を見た');
+    }else if(w.drive==='fatigue'){BodyAct.run({verb:'rest'});af.satisfy('fatigue',.3);note('疲れたので楽な姿勢に戻った')}
+    else if(w.drive==='social'){
+      Gaze.look('camera');Motion.trigger('wave');af.satisfy('social',.3);note('人恋しくて、こちらを見て手を振った');
+      if($('affectTalk')?.checked&&t-lastTalk>180000){lastTalk=t;Bus.emit('user:input',{text:'【内側から】人恋しさが高まっています。いまの気分のまま、自分から相手に話しかけてください。',source:'affect'})}
+    }
+  }
+  setInterval(()=>{const idle=(Date.now()-lastInput)/1000,moving=BodyAct.busy()||Motion.mods.some(m=>m.active?.());
+    af.step(1,{moving,userIdle:idle,busy:Voice.speaking});spontaneous(idle);Board.set('mood',af.mood().v.toFixed(2),'affect');Bus.emit('affect:changed')},1000);
+  BrainExt.push({key:'affect',state:true,base:.5,changedAt:()=>af.recent().slice(-1)[0]?.t||0,boost:()=>af.want()?.2:0,parse:()=>null,
+    hint:()=>'\n\n'+af.text(),hintShort:()=>af.text().replace(/\n/g,' ').replace(/^【気分と欲求】\([^)]*\)/,'気分と欲求:')});
+  Anatomy.add('Affect','扁桃体(気分・好き嫌い)・視床下部(欲求)','integrate');
+  AffectRef=af;af.save=save;return af;
+})();
+(()=>{ // 気分と欲求の表示(身体パネル)
+  const box=document.createElement('div');box.style.cssText='margin-top:6px;font-size:12px';
+  box.innerHTML='<label style="margin:0"><input type="checkbox" id="affectAuto"> 欲求が高いとき自分で動く(APIなし)</label> <label style="margin:0"><input type="checkbox" id="affectTalk"> 人恋しいとき自分から話しかける(API・3分に1回まで)</label><div id="affectView" style="color:var(--dim);margin-top:2px"></div>';
+  $('visionImg').parentElement.after(box);
+  for(const [id,def] of [['affectAuto','1'],['affectTalk','0']]){$(id).checked=store.get(id,def)==='1';$(id).addEventListener('change',()=>store.set(id,$(id).checked?'1':'0'))}
+  const bar=v=>'■'.repeat(Math.round(v*5))+'□'.repeat(5-Math.round(v*5));
+  Bus.on('affect:changed',()=>{const m=Affect.mood(),d=Affect.drives();$('affectView').textContent='気分: 快'+m.v.toFixed(2)+' 覚醒'+m.a.toFixed(2)+' / '+Object.entries(d).map(([k,v])=>Affect.DRIVE_JP[k]+bar(v)).join(' ')});
+  Bus.on('affect:act',e=>bubble('sys','(内側から) '+e.text));
+})();
+
 renderer.setAnimationLoop(()=>{
   const dt=Math.min(clock.getDelta(),.1),t=clock.elapsedTime;
   CamRig.update(dt);World.tick(dt);Env.tick(dt);
@@ -3350,9 +3622,9 @@ bubble('sys','APIキーとモデルを設定して話しかけてみてくださ
 $('autoRestore').checked=store.get('autoRestore','1')!=='0';
 $('autoRestore').addEventListener('change',()=>store.set('autoRestore',$('autoRestore').checked?'1':'0'));
 if($('autoRestore').checked)restoreLastModel();
-window.AIV={Bus,Board,ModuleManager,BrainRouter,Speech,Reflex,Listener,BodyAct,BodyImage:BodyImage.reader,BrainExt,World,Vision,Stem,Thalamus,Anatomy,APP_VERSION};
+window.AIV={Bus,Board,ModuleManager,BrainRouter,Speech,Reflex,Listener,BodyAct,BodyImage:BodyImage.reader,BrainExt,World,Vision,Stem,Thalamus,Anatomy,Integrator,Affect,APP_VERSION};
 $('appVer').textContent='aivtuber_chat '+APP_VERSION;   // 実験用: コンソールから AIV.Board.set('confidence',.3) などを試せる
 </script>
-<div id="appVer" style="position:fixed;right:calc(env(safe-area-inset-right) + 22px);bottom:calc(env(safe-area-inset-bottom) + 14px);font-size:11px;color:#8a93a8;opacity:.8;pointer-events:none;z-index:9999;white-space:nowrap">v22</div>   <!-- 中身は APP_VERSION から入る(版を上げたら APP_VERSION を更新) -->
+<div id="appVer" style="position:fixed;right:calc(env(safe-area-inset-right) + 22px);bottom:calc(env(safe-area-inset-bottom) + 14px);font-size:11px;color:#8a93a8;opacity:.8;pointer-events:none;z-index:9999;white-space:nowrap">v25</div>   <!-- 中身は APP_VERSION から入る(版を上げたら APP_VERSION を更新) -->
 </body>
 </html>
