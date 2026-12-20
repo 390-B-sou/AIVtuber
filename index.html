@@ -358,7 +358,7 @@ function createWebLLMModule({ onProgress = () => {}, onLost = () => {} } = {}) {
    Backup.add: 各モジュールが自分のデータの書き出し/復元を登録　Motion.add: 動作モジュールの追加
    LLM能力フラグ: capabilities.{text,image,json,promptLevel,autoMemory} */
 const $=id=>document.getElementById(id);
-const APP_VERSION='v25';   // 版を上げたらここだけ更新する(右下の表示とLLMへの身体情報に使う)
+const APP_VERSION='v28';   // 版を上げたらここだけ更新する(右下の表示とLLMへの身体情報に使う)
 // 設定・記憶の保存。埋め込みプレビュー等でIndexedDBが拒否されても起動を止めない。
 const idbOpen=()=>new Promise((res,rej)=>{
   if(!('indexedDB' in window)){rej(new Error('IndexedDBが利用できません'));return}
@@ -1089,7 +1089,7 @@ const renderer=new THREE.WebGLRenderer({antialias:true,alpha:true});
 renderer.setPixelRatio(Math.min(devicePixelRatio,2));renderer.outputColorSpace=THREE.SRGBColorSpace;
 stage.appendChild(renderer.domElement);
 const scene=new THREE.Scene();
-const cam=new THREE.PerspectiveCamera(28,1,.1,20);cam.position.set(0,1.35,2.2);cam.lookAt(0,1.3,0);
+const cam=new THREE.PerspectiveCamera(28,1,.1,60);cam.position.set(0,1.35,2.2);cam.lookAt(0,1.3,0);
 const hemi=new THREE.HemisphereLight(0xffffff,0x4c5266,1.6);scene.add(hemi);
 const dl=new THREE.DirectionalLight(0xffffff,2.2);dl.position.set(2,4,3);scene.add(dl);
 const fl2=new THREE.DirectionalLight(0x9bbcff,.8);fl2.position.set(-3,2,-2);scene.add(fl2);
@@ -1106,18 +1106,24 @@ const CamRig=(()=>{
   let H=1.6;   // アバターの身長(m)。距離の基準
   const st={az:0,el:0,d:H,t:new V(0,.78*H,0)},gl={az:0,el:0,d:H,t:new V(0,.78*H,0)};   // st=いまの視点、gl=向かう先
   let dragging=false;
-  const SHOTS={full:{ty:.5,d:2.35,el:0},bust:{ty:.78,d:1,el:0},face:{ty:.9,d:.45,el:0},wide:{ty:.42,d:4.5,el:.2}};   // アバターの身長基準
+  const SHOTS={full:{ty:.5,d:2.35,el:0},bust:{ty:.78,d:1,el:0},face:{ty:.9,d:.45,el:0},wide:{ty:.42,d:4.5,el:.2},overview:{},follow:{}};   // overview=部屋全体を斜め上から / follow=後ろから追う三人称   // アバターの身長基準
   const ITEM={full:2.6,bust:1.8,face:1.1,wide:5};   // 物の大きさ基準の距離
-  const limit=()=>{gl.d=clamp(gl.d,H*.12,H*9);gl.el=clamp(gl.el,-.2,1.3);gl.t.y=clamp(gl.t.y,0,H*2.2);gl.t.x=clamp(gl.t.x,-6,6);gl.t.z=clamp(gl.t.z,-6,6)};
+  let avatarPose=()=>({x:0,z:0,ry:0}),trk=null,lastA=null;   // 体の位置と向き(歩くモジュールが setAvatar で渡す)。trk=体を追う視点(体の位置が動いたら注目点も動かす)
+  const wrapA=a=>((a+Math.PI)%(2*Math.PI)+2*Math.PI)%(2*Math.PI)-Math.PI;
+  const limit=()=>{gl.d=clamp(gl.d,H*.12,Math.max(H*9,24));gl.el=clamp(gl.el,-.2,1.3);gl.t.y=clamp(gl.t.y,0,H*2.2);gl.t.x=clamp(gl.t.x,-6,6);gl.t.z=clamp(gl.t.z,-6,6)};
   // az/el は度。shot と look(avatar か物のid)で注目点と距離を決める
   const to=(shot='bust',look='avatar',o={})=>{
+    trk=null;lastA=null;
+    if(shot==='overview'){gl.t.set(0,.3,0);const hv=rad(cam.fov/2),hh=Math.atan(Math.tan(hv)*cam.aspect);gl.d=3.4/Math.sin(Math.min(hv,hh))/(o.zoom||1);   // 部屋(5m四方)が画面に収まる距離
+      gl.az=rad(o.az??35);gl.el=rad(o.el??48);limit();return}
+    if(shot==='follow'){const a=avatarPose();gl.t.set(a.x,.6*H,a.z);gl.d=2.4*H/(o.zoom||1);gl.az=a.ry+Math.PI+rad(o.az??0);gl.el=rad(o.el??18);limit();trk='follow';lastA=a;return}
     const S=SHOTS[shot]||SHOTS.bust,it=look!=='avatar'?Targets.find(look):null;
     if(it){gl.t.copy(it.t);gl.d=it.dim*(ITEM[shot]||ITEM.bust)}
-    else{gl.t.set(0,S.ty*H,0);gl.d=S.d*H}
-    gl.az=rad(o.az??0);gl.el=o.el!==undefined?rad(o.el):S.el;gl.d/=o.zoom||1;limit();
+    else{const a=avatarPose();gl.t.set(a.x,S.ty*H,a.z);gl.d=S.d*H;trk='avatar';lastA=a}
+    gl.az=(it?0:avatarPose().ry)+rad(o.az??0);gl.el=o.el!==undefined?rad(o.el):S.el;gl.d/=o.zoom||1;limit();
   };
   const orbit=(dx,dy)=>{gl.az-=dx*.006;gl.el+=dy*.005;limit()};
-  const pan=(dx,dy)=>{const s=st.d*.0009,r=new V(Math.cos(st.az),0,-Math.sin(st.az));gl.t.addScaledVector(r,-dx*s);gl.t.y+=dy*s;limit()};
+  const pan=(dx,dy)=>{trk=null;const s=st.d*.0009,r=new V(Math.cos(st.az),0,-Math.sin(st.az));gl.t.addScaledVector(r,-dx*s);gl.t.y+=dy*s;limit()};
   const zoomBy=f=>{gl.d*=f;limit()};
   const apply=c=>{
     if(c.shot||c.look)to(c.shot||'bust',c.look||'avatar',c);
@@ -1140,7 +1146,7 @@ const CamRig=(()=>{
   el.addEventListener('dblclick',()=>to('bust'));
   el.addEventListener('contextmenu',e=>e.preventDefault());
   // ---- 右上のプリセット ----
-  for(const [lab,shot] of [['全身','full'],['上半身','bust'],['顔','face'],['広め','wide']]){
+  for(const [lab,shot] of [['全身','full'],['上半身','bust'],['顔','face'],['広め','wide'],['部屋全体','overview'],['後ろから','follow']]){
     const b=document.createElement('button');b.type='button';b.textContent=lab;b.addEventListener('click',()=>to(shot));$('camBar').appendChild(b);
   }
   // ---- AIの指示(返答JSONの camera) ----
@@ -1162,12 +1168,14 @@ const CamRig=(()=>{
       return Object.keys(o).length?o:null;
     },
     label:c=>'カメラ: '+[c.shot,c.look&&c.look!=='avatar'?'→'+c.look:'',c.az!==undefined?'横'+Math.round(c.az)+'°':'',c.el!==undefined?'高'+Math.round(c.el)+'°':'',c.zoom?'×'+c.zoom:''].filter(Boolean).join(' '),
-    hint:()=>' カメラ: 画面に映す視点を、返答JSONの任意項目 camera で変えられます(必要なときだけ。省略すると視点は変わりません)。形式 {"shot":"full|bust|face|wide","look":"avatar または物のid","az":横へ回り込む角度(-90〜90。正で画面右側から),"el":見下ろす角度(0〜45),"zoom":0.5〜2}、すべて省略可。bust がふだんの視点です。いま世界にあるもの: avatar(あなた自身)'+(Targets.all().map(t=>', '+t.id+'('+t.desc+')').join('')||'(ほかはまだ床だけです)')+'。',
-    hintShort:()=>'視点を変えたい時だけ camera:{"shot":"full|bust|face|wide","look":"'+names().join('|')+'"} を返せる。',
+    hint:()=>' カメラ: 画面に映す視点を、返答JSONの任意項目 camera で変えられます(必要なときだけ。省略すると視点は変わりません)。形式 {"shot":"full|bust|face|wide|overview|follow","look":"avatar または物のid","az":横へ回り込む角度(-90〜90。正で画面右側から),"el":見下ろす角度(0〜45),"zoom":0.5〜2}、すべて省略可。bust がふだんの視点です。いま世界にあるもの: avatar(あなた自身)'+(Targets.all().map(t=>', '+t.id+'('+t.desc+')').join('')||'(ほかはまだ床だけです)')+'。',
+    hintShort:()=>'視点を変えたい時だけ camera:{"shot":"full|bust|face|wide|overview|follow","look":"'+names().join('|')+'"} を返せる。',
   });
   return {
     to,apply,
+    setAvatar(fn){avatarPose=fn},
     update(dt){
+      if(trk){const a=avatarPose();if(lastA){gl.t.x+=a.x-lastA.x;gl.t.z+=a.z-lastA.z;if(trk==='follow')gl.az+=wrapA(a.ry-lastA.ry)}lastA=a}   // 歩いたら視点もついて行く(後ろからの視点は向きも)
       const k=1-Math.exp(-dt*(dragging?30:5));
       let da=gl.az-st.az;da=((da+Math.PI)%(2*Math.PI)+2*Math.PI)%(2*Math.PI)-Math.PI;
       st.az+=da*k;st.el+=(gl.el-st.el)*k;st.d+=(gl.d-st.d)*k;st.t.lerp(gl.t,k);
@@ -1323,10 +1331,32 @@ const World=(()=>{
   for(const m of [].concat(grid.material))Object.assign(m,{transparent:true,opacity:.28,depthWrite:false});
   root.add(grid);
   const items=[],rad=d=>d*Math.PI/180,loader=new GLTFLoader();
-  const DEFAULT=[{id:'lantern',name:'ランタン',h:.45,x:.7,z:.2,ry:-25,builtin:'lantern',reach:1}];   // reach=1: 体が読み込まれたら手の届く所へ置く(位置を手で直すと外れる)   // 初回だけ置かれる見本(消せます)
+  const DEFAULT=[{id:'lantern',name:'ランタン',h:.45,x:.7,z:.2,ry:-25,builtin:'lantern',reach:1}];
+  // 場所ごとの最初の物(室内は単純な形を用意。どれも持てる)。prim = 形をコードで作る物
+  const DEFAULTS={face:DEFAULT,ext:[],room:[
+    {id:'lantern',name:'ランタン',h:.45,x:1.6,z:1.6,ry:-135,builtin:'lantern'},
+    {id:'ball',name:'ボール',h:.22,x:-1.0,z:1.3,prim:'ball'},
+    {id:'box',name:'箱',h:.35,x:-1.7,z:-1.5,ry:15,prim:'box'},
+    {id:'chair',name:'椅子',h:.85,x:1.7,z:-1.7,ry:-40,prim:'chair'},
+    {id:'frog',name:'カエル',h:.1,x:.6,z:1.5,prim:'frog'},
+    {id:'plant',name:'植物',h:.25,x:-1.9,z:.4,prim:'plant',grow:0},
+  ]};
+  const PRIM={ball:{grasp:.5},box:{grasp:1},chair:{grasp:.62},frog:{grasp:.7},plant:{grasp:.35}};
+  function makePrim(k){   // 高さ1ほどの形を作る(置くときに h へ縮める)
+    const G=new THREE.Group(),M=c=>new THREE.MeshStandardMaterial({color:c,roughness:.7}),add=(geo,c,x,y,z,name)=>{const m=new THREE.Mesh(geo,M(c));m.position.set(x,y,z);if(name)m.name=name;G.add(m);return m};
+    if(k==='ball')add(new THREE.SphereGeometry(.5,24,16),0xe8553a,0,.5,0);
+    else if(k==='box')add(new THREE.BoxGeometry(1.2,1,1),0x9c7148,0,.5,0);
+    else if(k==='chair'){add(new THREE.BoxGeometry(.5,.06,.5),0x7a5634,0,.55,0);for(const [x,z] of [[-.22,-.22],[.22,-.22],[-.22,.22],[.22,.22]])add(new THREE.CylinderGeometry(.025,.025,.55,8),0x5c3f25,x,.275,z);add(new THREE.BoxGeometry(.5,.5,.05),0x7a5634,0,.83,-.225)}
+    else if(k==='frog'){add(new THREE.SphereGeometry(.5,16,12),0x4caf50,0,.32,0).scale.set(1,.6,1.25);for(const x of [-.2,.2]){add(new THREE.SphereGeometry(.13,10,8),0xffffff,x,.6,.3);add(new THREE.SphereGeometry(.06,8,6),0x111111,x,.62,.4)}
+      for(const [x,z] of [[-.45,-.3],[.45,-.3],[-.35,.35],[.35,.35]])add(new THREE.SphereGeometry(.14,8,6),0x388e3c,x,.1,z).scale.set(1,.5,1.6)}
+    else if(k==='plant'){add(new THREE.CylinderGeometry(.22,.16,.3,16),0xb5653a,0,.15,0);add(new THREE.CylinderGeometry(.025,.03,.6,8),0x3f8a3a,0,.6,0);
+      for(const [x,y,z] of [[.12,.55,0],[-.12,.7,.05],[.05,.82,-.1]])add(new THREE.SphereGeometry(.12,10,8),0x5cb85c,x,y,z).scale.set(1.3,.35,.8);add(new THREE.SphereGeometry(.09,12,10),0xff7eb6,0,.95,0,'flower').visible=false}
+    return G;
+  }   // reach=1: 体が読み込まれたら手の届く所へ置く(位置を手で直すと外れる)   // 初回だけ置かれる見本(消せます)
   const builtinBuf=async k=>{const s=document.getElementById('builtin_'+k).textContent.trim(),gz=Uint8Array.from(atob(s),c=>c.charCodeAt(0));return new Response(new Blob([gz]).stream().pipeThrough(new DecompressionStream('gzip'))).arrayBuffer()};
   const dbOp=async(mode,fn)=>{const db=await idb();return new Promise((res,rej)=>{const tx=db.transaction('world',mode),r=fn(tx.objectStore('world'));tx.oncomplete=()=>res(r?.result);tx.onerror=()=>rej(tx.error)})};
-  const save=()=>dbOp('readwrite',s=>s.put(items.map(({id,name,h,x,y,z,ry,blob,builtin,ctl,reach})=>({id,name,h,x,y,z,ry,reach,blob,builtin,state:ctl?.state,params:ctl?.paramValues()})),'items')).catch(e=>console.warn('世界の保存に失敗',e));
+  let key='items';   // 保存先: 対面は今まで通り 'items'、ほかの場所は 'items:<場所>'
+  const save=()=>dbOp('readwrite',s=>s.put(items.map(({id,name,h,x,y,z,ry,blob,builtin,ctl,reach,prim,grow})=>({id,name,h,x,y,z,ry,reach,blob,builtin,prim,grow,state:ctl?.state,params:ctl?.paramValues()})),key)).catch(e=>console.warn('世界の保存に失敗',e));
   let saveTimer=0;const saveSoon=()=>{clearTimeout(saveTimer);saveTimer=setTimeout(save,400)};   // つまみを動かす間は間引いて保存
   const standMat=new THREE.MeshStandardMaterial({color:0x6b7186,roughness:.8});
   const apply=it=>{   // y>0 の物は、床から細い台で支える(宙に浮かないように)
@@ -1337,8 +1367,10 @@ const World=(()=>{
   const dispose=it=>{it.ctl?.dispose();if(it.stand){root.remove(it.stand);it.stand.geometry.dispose()}root.remove(it.group);it.group.traverse(o=>{if(o.isMesh){o.geometry?.dispose();for(const m of [].concat(o.material))m?.dispose()}})};
   async function place(rec){   // GLBを読み、足元を原点に合わせて、指定の高さにそろえて置く
     try{
-      const buf=rec.builtin?await builtinBuf(rec.builtin):await rec.blob.arrayBuffer();
-      const gltf=await loader.parseAsync(buf,''),obj=gltf.scene;
+      let gltf;
+      if(rec.prim){if(!PRIM[rec.prim])throw new Error('知らない形: '+rec.prim);gltf={scene:makePrim(rec.prim),asset:{extras:{grasp:{y:PRIM[rec.prim].grasp}}}}}
+      else{const buf=rec.builtin?await builtinBuf(rec.builtin):await rec.blob.arrayBuffer();gltf=await loader.parseAsync(buf,'')}
+      const obj=gltf.scene;
       const box=new THREE.Box3().setFromObject(obj),size=box.getSize(new THREE.Vector3()),c=box.getCenter(new THREE.Vector3());
       if(box.isEmpty()||size.y<=0)throw new Error('形が空です');
       obj.position.set(-c.x,-box.min.y,-c.z);
@@ -1365,14 +1397,17 @@ const World=(()=>{
       const rec={id:uid(base),name:base,h:.45,x:.7+.35*items.length,z:.2,ry:0,blob:f.slice(0,f.size,f.type||'model/gltf-binary')};
       if(await place(rec)){save();emit()}
     },
-    update(id,p){const it=api.find(id);if(!it)return;const {keep,...q}=p;if(!keep&&('x'in q||'z'in q||'y'in q))q.reach=0;Object.assign(it,q);apply(it);save();emit()},   // keep: 身体モジュールの移動では reach を外さない
+    update(id,p){const it=api.find(id);if(!it)return;const {keep,quiet,...q}=p;if(!keep&&('x'in q||'z'in q||'y'in q))q.reach=0;Object.assign(it,q);apply(it);quiet?saveSoon():save();if(!quiet)emit()},   // quiet: 生き物の動きなど(一覧を作り直さない)   // keep: 身体モジュールの移動では reach を外さない
     /** 物の操作を実行する。ref は操作のid・ラベル・別名のどれでもよい。UI・AI・将来の他モジュールが同じ口を使う */
     act(id,ref,params,by='api'){const it=api.find(id);if(!it?.ctl)return false;const ok=ref?it.ctl.act(ref,by):true;if(params)for(const [k,v] of Object.entries(params))it.ctl.setParam(k,v,by);return ok},
     tick(dt){for(const it of items)it.ctl?.update(dt)},
     remove(id){const i=items.findIndex(x=>x.id===id);if(i<0)return;dispose(items[i]);items.splice(i,1);save();emit()},
     async replaceAll(recs){for(const it of items.splice(0))dispose(it);for(const r of recs)await place(r);await save();emit()},
-    async load(){let v;try{v=await dbOp('readonly',s=>s.get('items'))}catch(e){console.warn('世界の読み込みに失敗',e)}
-      for(const r of Array.isArray(v)?v:DEFAULT)await place(r);emit()},
+    async load(){let v;try{v=await dbOp('readonly',s=>s.get(key))}catch(e){console.warn('世界の読み込みに失敗',e)}
+      const pl=key==='items'?'face':key.slice(6);for(const r of Array.isArray(v)?v:(DEFAULTS[pl]||[]))await place(r);emit()},
+    /** 場所を移る: 今の場所の物を保存して片付け、移り先の物を読み込む */
+    async switchPlace(pl){await save();for(const it of items.splice(0))dispose(it);key=pl==='face'?'items':'items:'+pl;await api.load()},
+    grid,
   };
   Targets.add(()=>items.map(i=>({id:i.id,t:i.group.position.clone().add(new THREE.Vector3(0,i.h/2,0)),dim:i.maxDim*(i.h/i.baseH),
     desc:`${i.name}${i.ctl?'('+i.ctl.stateLabel+')':''}、高さ${i.h.toFixed(2)}m、画面${i.x>=0?'右':'左'}${Math.abs(i.x).toFixed(1)}m・${i.z>=0?'手前':'奥'}${Math.abs(i.z).toFixed(1)}m`})));
@@ -1420,8 +1455,8 @@ function renderWorldList(){
 Bus.on('world:changed',renderWorldList);
 $('worldFile').addEventListener('change',async e=>{const fs=[...e.target.files];e.target.value='';for(const f of fs)await World.addFile(f)});
 Backup.add({key:'world',label:'世界(小物)',count:d=>'小物'+d.length+'件',
-  export:()=>Promise.all(World.items.map(async i=>({id:i.id,name:i.name,h:i.h,x:i.x,y:i.y||0,z:i.z,ry:i.ry,reach:i.reach,builtin:i.builtin,state:i.ctl?.state,params:i.ctl?.paramValues(),type:i.blob?.type,b64:i.blob?await blobToB64(i.blob):undefined}))),
-  import:arr=>World.replaceAll(arr.map(o=>({id:o.id,name:o.name,h:o.h,x:o.x,y:o.y,z:o.z,ry:o.ry,reach:o.reach,builtin:o.builtin,state:o.state,params:o.params,blob:o.b64?b64ToBlob(o.b64,o.type||'model/gltf-binary'):undefined})))});
+  export:()=>Promise.all(World.items.map(async i=>({id:i.id,name:i.name,h:i.h,x:i.x,y:i.y||0,z:i.z,ry:i.ry,reach:i.reach,builtin:i.builtin,prim:i.prim,grow:i.grow,state:i.ctl?.state,params:i.ctl?.paramValues(),type:i.blob?.type,b64:i.blob?await blobToB64(i.blob):undefined}))),
+  import:arr=>World.replaceAll(arr.map(o=>({id:o.id,name:o.name,h:o.h,x:o.x,y:o.y,z:o.z,ry:o.ry,reach:o.reach,builtin:o.builtin,prim:o.prim,grow:o.grow,state:o.state,params:o.params,blob:o.b64?b64ToBlob(o.b64,o.type||'model/gltf-binary'):undefined})))});
 World.load();
 // 物の状態が変わったら: 黒板に書き(経験モジュールなどが読める)、画面の表示を合わせる
 Bus.on('item:changed',e=>{
@@ -1546,11 +1581,14 @@ const Experience=(()=>{
     hintShort:()=>log.length?'最近の出来事: '+lines(3).join(' / ')+'。':'',
   });
   // 視覚の出来事: 物が動いた・届くようになった・無くなった・新しく現れた を残す(視線の移動で見えた/外れたは多すぎるので残さない)
-  const see=e=>{if(['new','moved','reach','gone'].includes(e.kind))add(e.self?'ai':'see',(e.self?'':'目で見て: ')+e.text)};
+  const lastMv=new Map();   // 自分で動く物(カエルなど)が何度も跳ねても、同じ物の「動いた」は45秒に1件まで
+  const see=e=>{if(!['new','moved','reach','gone'].includes(e.kind))return;
+    if(e.kind==='moved'&&!e.self){const t=Date.now(),l=lastMv.get(e.id)||0;if(t-l<45000)return;lastMv.set(e.id,t)}
+    add(e.self?'ai':'see',(e.self?'':'目で見て: ')+e.text)};
   return {all:()=>log.slice(),clear(){log.length=0;Bus.emit('exp:changed')},ago,see,note:(by,text)=>add(by,text)};
 })();
 // 脳への登録: 返答JSONの任意項目 act。LLMには「操作できる物と操作の一覧(カタログ)」を渡し、できない頼みは act を使わず断らせる
-const actItems=()=>[Env.item,...World.items.filter(i=>i.ctl)];   // 環境(env)も操作できる物の1つとして並べる
+const actItems=()=>[Env.item,...(()=>{try{return [Place.item]}catch{return []}})(),...World.items.filter(i=>i.ctl)];   // 環境(env)・場所(place)も操作できる物として並べる   // 環境(env)も操作できる物の1つとして並べる
 // LLMの言い回しの揺れを吸収: id・ラベル・別名の完全一致 → だめなら部分一致(候補がちょうど1つのときだけ採用)
 const resolveAct=(actions,ref)=>{
   const r=String(ref||'').trim();if(!r)return null;
@@ -1563,7 +1601,7 @@ BrainExt.push({key:'act',
   parse(r){
     const arr=(Array.isArray(r)?r:[r]).filter(a=>a&&typeof a==='object').slice(0,3),out=[];
     for(const a of arr){
-      const it=String(a.target||'')==='env'?Env.item:World.find(String(a.target||''));if(!it?.ctl)continue;
+      const tg=String(a.target||''),it=tg==='env'?Env.item:tg==='place'?Place.item:World.find(tg);if(!it?.ctl)continue;
       const hitA=resolveAct(it.ctl.actions,a.action),ref=hitA?hitA.id:String(a.action||''),ok=!!hitA;
       const params=a.params&&typeof a.params==='object'&&!Array.isArray(a.params)?a.params:null;
       if(ok||params)out.push({target:it.id,action:ok?ref:'',params});
@@ -1572,7 +1610,7 @@ BrainExt.push({key:'act',
     if(r!=null&&r!==''&&arr.length&&out.length<arr.length)Bus.emit('error','AIが使えない物・操作を指定したため、一部を無視しました: '+JSON.stringify(r).slice(0,100));
     return out.length?out:null;
   },
-  label:v=>'操作: '+v.map(a=>(a.target==='env'?'環境':World.find(a.target)?.name||a.target)+'→'+(a.action||'つまみ')).join(', '),
+  label:v=>'操作: '+v.map(a=>(a.target==='env'?'環境':a.target==='place'?'場所':World.find(a.target)?.name||a.target)+'→'+(a.action||'つまみ')).join(', '),
   hint:()=>{const l=actItems();return l.length?' 物の操作: 世界にある物のうち、次の物は返答JSONの任意項目 act で操作できます。形式 {"target":"物のid","action":"操作のid"}(action には一覧の[ ]内の英字idをそのまま書く。例: on / off。つまみは "params":{"つまみのid":数値} も可。複数なら配列)。ユーザーに頼まれたときなど必要なときだけ使い、省略すれば何も操作しません。下の一覧にない物や操作は、できないと伝えて act は使わないでください。\n操作できる物:\n'+l.map(i=>'- '+i.ctl.describe()).join('\n'):''},
   hintShort:()=>{const l=actItems();return l.length?'物の操作は act:{"target":"id","action":"操作id"}。'+l.map(i=>i.id+'['+i.ctl.actions.map(a=>a.id+'='+a.label).join(',')+']').join(' ')+'。':''},
 });
@@ -1601,7 +1639,7 @@ BrainExt.push({key:'act',
     list.style.color='';for(const x of a){const d=document.createElement('div');d.style.cssText='padding:2px 0;border-top:1px solid var(--line)';d.textContent=new Date(x.t).toLocaleTimeString('ja-JP')+' '+x.text;list.appendChild(d)}};
   Bus.on('exp:changed',draw);draw();
 })();
-Bus.on('brain:out',o=>{if(o.act)for(const a of o.act)a.target==='env'?Env.act(a.action,a.params,'ai'):World.act(a.target,a.action,a.params,'ai')});
+Bus.on('brain:out',o=>{if(o.act)for(const a of o.act)a.target==='env'?Env.act(a.action,a.params,'ai'):a.target==='place'?Place.go(a.action,'ai'):World.act(a.target,a.action,a.params,'ai')});
 
 // ===== 視線(身体動作の一部): 目を向ける先。ふだんはカメラ(話しかけている相手)、AIは物のidで物へ向けられる =====
 const Gaze=(()=>{
@@ -1616,6 +1654,7 @@ const Gaze=(()=>{
   return {
     base,
     look(v){target=v||'camera'},   // 省略したら、こちらを見る
+    target:()=>target,
     aim(obj,w,think){   // w=目のゆらぎ。物を見る時はゆらぎを小さくして、ふらつかないようにする
       const t=target!=='camera'?Targets.find(target):null;   // 物が消えていたらカメラへ戻る
       if(!t){base.copy(cam.position);obj.position.set(cam.position.x+w.x,cam.position.y+w.y+think*.2,cam.position.z);return}
@@ -1643,12 +1682,18 @@ function relaxPose(v){   // 腕を下ろし、肘と指を軽く曲げる。向�
   }
 }
 function fitAvatar(obj){   // 全身の箱から、上半身が映る位置にカメラを置く
+  const rp=modelRoot.position.clone(),rr=modelRoot.rotation.y;modelRoot.position.set(0,0,0);modelRoot.rotation.y=0;modelRoot.updateMatrixWorld(true);   // 歩いた位置・向きは測るあいだだけ外す
+  try{fitAvatarAt(obj)}finally{modelRoot.position.copy(rp);modelRoot.rotation.y=rr;modelRoot.updateMatrixWorld(true)}
+  Bus.emit('avatar:fit',{height:fitH});
+}
+let fitH=1.6;
+function fitAvatarAt(obj){
   obj.updateMatrixWorld(true);
   const box=new THREE.Box3().setFromObject(obj);
   if(box.isEmpty())return;
   const H=Math.max(box.max.y-box.min.y,.1),c=box.getCenter(new THREE.Vector3());
   obj.position.x-=c.x;obj.position.z-=c.z;obj.position.y-=box.min.y;
-  Bus.emit('avatar:fit',{height:H});   // カメラなど、体の大きさを知りたいモジュールがこれを聞く
+  fitH=H;   // カメラなど、体の大きさを知りたいモジュールは avatar:fit を聞く
 }
 // ===== 既存ビューア(3D Model Viewer v1.00)から取り込んだ部分: 多形式読み込み・自動VRM化・揺れもの =====
 const utf8=new TextDecoder('utf-8',{fatal:true}),sjis=new TextDecoder('shift_jis');
@@ -2763,7 +2808,7 @@ function createBodyImage(opts={}){
       L.push('体: 身長'+m.height.toFixed(2)+'m、腕の長さ約'+m.arm.toFixed(2)+'m(手が届くのは肩から約'+m.reach.toFixed(2)+'m以内)');
       if(p)L.push('姿勢: '+p.summary);
       L.push('持ち物: '+(img.holding?img.holding.name+'('+(img.holding.hand==='right'?'右':'左')+'手)':'なし'));
-      if(img.reachable.length)L.push('物との距離: '+img.reachable.map(r=>r.name+'(id='+r.id+') 肩から'+r.dist.toFixed(2)+'m'+(r.rel!=null&&!r.held?'(腕の長さの'+r.rel.toFixed(2)+'倍)':'')+(r.held?'・持っている':r.reachable?'・届く':r.crouch?'・しゃがめば届く':'・遠くて届かない')).join(' / '));
+      if(img.reachable.length)L.push('物との距離: '+img.reachable.map(r=>r.name+'(id='+r.id+') 肩から'+r.dist.toFixed(2)+'m'+(r.rel!=null&&!r.held?'(腕の長さの'+r.rel.toFixed(2)+'倍)':'')+(r.held?'・持っている':r.reachable?'・届く':r.crouch?'・かがめば届く(取れば体が自分でかがむ)':'・遠くて届かない')).join(' / '));
       if(img.last)L.push('直近の動作: '+img.last.text+(img.last.ok?'':'(失敗)')+(img.last.stale?'(その後、物の位置が変わったので、今は当てはまりません)':'')+(img.last.t?'('+Math.max(0,Math.round((now()-img.last.t)/1000))+'秒前)':''));
       return L.join('\n');
     },
@@ -2794,7 +2839,7 @@ function createBodyImage(opts={}){
 }
 
 return {createBodyImage};})();
-const {createBodyAction}=(()=>{
+const {createBodyAction,solveArm}=(()=>{
 // body_action.js — 身体操作(機能3): 手を伸ばす・取る・置く・休める + 姿勢(両手の行き先・しゃがむ・傾き・向き)。VRMAは使わず、目標の点から腕と脚の角度を自分で計算する(IK)。
 // v20: 決まった待機の形は持たない。姿勢はLLMの指示で変わり、次の指示まで保つ。rest(待機ポーズに戻る)で初期の楽な姿勢へ。
 // 規則: body_action_rules.md。書き込み先は身体イメージ(body_image.js の writer)だけ。LLMへは結果の報告を返す。
@@ -2837,7 +2882,7 @@ const FINGERS=[['Index',.7],['Middle',1],['Ring',1.1],['Little',1.2]],JOINTS=[['
 const MASS={hips:.2,spine:.12,chest:.2,upperChest:.05,neck:.02,head:.08,leftUpperArm:.03,rightUpperArm:.03,leftLowerArm:.02,rightLowerArm:.02,leftHand:.01,rightHand:.01,
   leftUpperLeg:.07,rightUpperLeg:.07,leftLowerLeg:.04,rightLowerLeg:.04};
 const ease=p=>p*p*(3-2*p),clampN=(v,a,b)=>Math.min(b,Math.max(a,v)),sideJP=s=>s==='right'?'右':'左';
-const VERBS={take:'取る',reach:'手を伸ばす',putback:'元の場所へ戻す',rest:'待機ポーズに戻る'};
+const VERBS={take:'取る',reach:'手を伸ばす',putback:'元の場所へ戻す',put:'置く',rest:'待機ポーズに戻る'};
 
 function createBodyAction(cx){
   const {THREE,getVrm,image,emit=()=>{}}=cx,V=THREE.Vector3,Q=THREE.Quaternion,UP=new V(0,1,0);
@@ -2873,7 +2918,7 @@ function createBodyAction(cx){
   function armAngles(F,side){
     const b=F.bones[side],S0=wp(b.U),E=wp(b.L),H=wp(b.H),v=H.clone().sub(S0).normalize(),s=side==='right'?1:-1,D=180/Math.PI;
     const elev=Math.acos(clampN(-v.y,-1,1))*D,az=Math.atan2(v.dot(F.out)*s,v.dot(F.f))*D,bend=180-S0.clone().sub(E).angleTo(H.clone().sub(E))*D;
-    return {elev:Math.round(elev),az:Math.round(az),bend:Math.round(Math.max(0,bend))};
+    return {elev:Math.round(elev),az:elev<30?null:Math.round(az),bend:Math.round(Math.max(0,bend))};   // 腕が下がっているときの向きは意味がないので出さない
   }
   function goalPoint(F,side,g){
     if(!g)return null;const s=side==='right'?1:-1,A=F.A[side];
@@ -2901,9 +2946,22 @@ function createBodyAction(cx){
     if(want==='left'||want==='right')return want;
     const d=P.clone().sub(F.origin);return d.dot(F.out)>=0?'right':'left';
   }
-  function reachInfo(F,it,side,down=0){const P=graspPoint(it,!!S.hold&&S.hold.item===it),dy=yawTo(F,P,side),Sh=shoulderAfterYaw(F,side,dy);Sh.y-=down;   // down: しゃがんだら肩がさらに下がる分
+  function reachInfo(F,it,side,down=0,lean=0){const P=graspPoint(it,!!S.hold&&S.hold.item===it),dy=yawTo(F,P,side);let Sh=shoulderAfterYaw(F,side,dy);Sh.y-=down;   // down: しゃがんだら肩がさらに下がる分
+    if(lean&&bone('hips')){const H=wp(bone('hips'));H.y-=down;const f=F.f.clone().applyAxisAngle(UP,dy),v=Sh.clone().sub(H),vf=v.dot(f),vy=v.y,lat=v.clone().addScaledVector(f,-vf).setY(0);   // lean: 腰を軸に上体を前へ倒した分(ラジアン)
+      Sh=H.clone().add(lat).addScaledVector(f,vf*Math.cos(lean)+vy*Math.sin(lean)).addScaledVector(UP,vy*Math.cos(lean)-vf*Math.sin(lean))}
     const dist=Sh.distanceTo(P.clone().addScaledVector(Sh.clone().sub(P).normalize(),palmLen(F)));return {P,dy,dist,ok:dist<=.97*F.A[side],rel:dist/F.A[side]}}
 
+  /** 届かない物に、しゃがむ+前かがみで届くか。いちばん楽な {crouch, lean(ラジアン)} を返す(無理なら null)。拾う・床に置くときに体が自分で使う */
+  function bendFor(F,it,side){
+    if(!F.leg)return null;let best=null;
+    for(const c of [0,.25,.5,.75,1,1.2,1.4])for(const dg of [0,15,30,45,60,75,90]){   // 1を超えるしゃがみ(深くしゃがむ)は拾う・置く時だけ体が使う
+      const l=dg*Math.PI/180,cost=c+dg/60;if(best&&cost>=best.cost)continue;
+      if(c<S.pose.crouch-.01||l<S.pose.lean-.01)continue;
+      if(settled(F,it,side,c,l).dist<=.9*F.A[side])best={crouch:c,lean:l,cost}}
+    return best;
+  }
+  /** 姿勢が落ち着いた後(しゃがみ c・傾き l の指示どおりになった時)の届き具合。いまの途中の姿勢ではなく、行き先の姿勢で測る */
+  function settled(F,it,side,c=S.pose.crouch,l=S.pose.lean){return reachInfo(F,it,side,(c-S.cr)*CROUCH*F.leg,(l+.45*c)-(S.lean+S.counter))}
   // ---------- 重心(つま先ではなく、足元の中心に対する前後) ----------
   function com(F){
     let m=0,fr=0,rt=0;const o=F.origin,add=(p,k)=>{m+=k;fr+=k*p.clone().sub(o).dot(F.f);rt+=k*p.clone().sub(o).dot(F.out)};
@@ -2915,6 +2973,7 @@ function createBodyAction(cx){
   // ---------- 動作の進行 ----------
   const PH={   // 段階: [名前, 秒, 目標値]
     take:[['look',.4,{}],['turn',.7,{yawW:1,leanW:1}],['reach',1,{w:1,mix:0}],['grip',.4,{grip:1}],['lift',.8,{mix:1}],['settle',.9,{yawW:0,leanW:0}]],
+    put:[['look',.3,{}],['turn',.6,{yawW:1,leanW:1}],['reach',.9,{mix:0}],['release',.4,{grip:0}],['retreat',.8,{w:0,mix:0,yawW:0,leanW:0}]],   // 置く: 段階は戻すと同じ。行き先だけ違う
     putback:[['look',.3,{}],['turn',.6,{yawW:1,leanW:1}],['reach',.9,{mix:0}],['release',.4,{grip:0}],['retreat',.8,{w:0,mix:0,yawW:0,leanW:0}]],
     reach:[['look',.4,{}],['turn',.7,{yawW:1,leanW:1}],['reach',1,{w:1,mix:0}]],   // v20: 伸ばしたまま保つ(戻すのはLLMの次の指示)
     restHold:[['retreat',.9,{yawW:0,leanW:0}]],   // 持っている間の rest(指は開かない)
@@ -2933,6 +2992,8 @@ function createBodyAction(cx){
     return {item:it,side,mass:it.mass??.02,home:{x:it.x,y:it.y||0,z:it.z,ry:it.ry||0}};
   }
   function finish(a,ok,text){
+    if(a.restore&&(a.verb!=='reach'||!ok)){S.pose.crouch=a.restore.crouch;S.pose.lean=a.restore.lean}   // かがんだ分は戻す(伸ばして保つ時だけ、そのまま)
+    if(a.bend&&ok)text+='(しゃがんで'+(a.bend.lean>0?'前かがみになって':'')+(a.verb==='reach'?'伸ばしたまま保っています':'から、かがむ前の姿勢に戻りました')+')';
     S.act=null;if(a.item&&!S.hold)cx.gaze?.look('camera');
     const p=posture(),res={ok,verb:a.verb,target:a.item?.id||a.target||'',text,summary:p.summary,data:p.data,t:now()};
     image?.note({verb:a.verb,target:res.target,ok,text});S.failAt=null;sync(true);
@@ -2950,7 +3011,7 @@ function createBodyAction(cx){
     if(!PH[verb])return Promise.resolve(fail(verb,null,target,'知らない動作です: '+verb+'(使える動作: '+Object.keys(PH).join(' / ')+')'));
     const F=frame();if(!F)return Promise.resolve(fail(verb,null,target,'この体では腕が使えません(腕の骨が見つかりません)'));
     if(S.act)cancel('新しい指示');
-    let item=null,side=S.hand;
+    let item=null,side=S.hand,bend=null,prevHome=null;
     if(verb==='rest'){S.pose={goal:{left:null,right:null},crouch:0,lean:0,turn:0}}   // 待機ポーズに戻る: 姿勢の指示を全部外す
     if(verb==='take'||verb==='reach'){
       item=cx.find(target);if(!item)return Promise.resolve(fail(verb,null,target,'「'+target+'」という物は世界にありません'));
@@ -2961,21 +3022,32 @@ function createBodyAction(cx){
         image?.note({verb,target:item.id,ok:true,text:res.text});emit('body:result',res);return Promise.resolve(res);
       }else{
       side=S.hold?(S.hold.side==='right'?'left':'right'):pickSide(F,graspPoint(item,false),intent.hand);   // 持っている間は、空いている手を使う
-      const r=reachInfo(F,item,side);
-      if(!r.ok){const c=F.leg&&reachInfo(F,item,side,(1-S.cr)*CROUCH*F.leg).ok;
-        return Promise.resolve(fail(verb,item,target,item.name+'は遠くて届きません(肩から'+r.dist.toFixed(2)+'m、届くのは'+(.97*F.A[side]).toFixed(2)+'m以内)。'+(c?'しゃがめば届きそうです(crouch)':'近づくか、物を近くへ置いてください')))}
+      const r=settled(F,item,side);
+      if(!r.ok){bend=bendFor(F,item,side);   // 低い物は、しゃがんで前かがみになって取る(体が自分でかがむ)
+        if(!bend)return Promise.resolve(fail(verb,item,target,item.name+'は遠くて届きません(肩から'+r.dist.toFixed(2)+'m、届くのは'+(.97*F.A[side]).toFixed(2)+'m以内。かがんでも届きません)。'+(cx.canWalk?.()?'歩いて近づくか(walk)、':'近づくか、')+'物を近くへ置いてください'))}
       }
+    }else if(verb==='put'){   // 置く: 持っている物を指定の場所(intent.at={x,y,z})へ。置いた所が新しい居場所になる
+      if(!S.hold)return Promise.resolve(fail(verb,null,target,'何も持っていません'));
+      const at=intent.at;if(!at||![at.x,at.z].every(Number.isFinite))return Promise.resolve(fail(verb,S.hold.item,target,'置く場所がわかりません'));
+      item=S.hold.item;side=S.hold.side;prevHome=S.hold.home;S.hold.home={x:at.x,y:at.y||0,z:at.z,ry:Number.isFinite(at.ry)?at.ry:(prevHome?.ry||0)};
+      if(!settled(F,item,side).ok){bend=bendFor(F,item,side);
+        if(!bend){S.hold.home=prevHome;return Promise.resolve(fail(verb,item,target,'そこは遠くて手が届きません'+(cx.canWalk?.()?'(歩いて近づいてから置いてください)':'')))}}
     }else if(verb==='putback'){
       if(!S.hold)return Promise.resolve(fail(verb,null,target,'何も持っていません'));
       item=S.hold.item;side=S.hold.side;
+      if(!intent.force&&!settled(F,item,side).ok){bend=bendFor(F,item,side);   // 床へ戻すときも、かがんで置く
+        if(!bend)return Promise.resolve(fail(verb,item,target,item.name+'の元の場所は遠くて届きません。'+(cx.canWalk?.()?'歩いて元の場所へ行ってから戻してください(持っている物のidを walk に書くと、その物の元の場所へ歩きます)':'近づいてから戻してください')))}
     }else if(S.hold){item=null;side=S.hold.side}
     cx.stopMotion?.();
     S.hand=side;
     return new Promise(resolve=>{
-      const a={verb,item,target,phases:verb==='rest'&&S.hold?PH.restHold:PH[verb],i:0,t:0,resolve,from:null,settleT:0};S.act=a;enter(a);
+      const a={verb,item,target,phases:verb==='rest'&&S.hold?PH.restHold:PH[verb],i:0,t:0,resolve,from:null,settleT:0};
+      if(prevHome)a.prevHome=prevHome;a.label=intent.label||'';
+      if(bend){a.restore={crouch:S.pose.crouch,lean:S.pose.lean};a.bend=bend;S.pose.crouch=Math.max(S.pose.crouch,bend.crouch);S.pose.lean=Math.max(S.pose.lean,bend.lean);a.phases=[a.phases[0],['bend',.4+1.1*Math.max(bend.crouch,bend.lean/1.3),{}],...a.phases.slice(1)]}   // かがんでから手を伸ばす
+      S.act=a;enter(a);
     });
   }
-  function cancel(why){const a=S.act;if(!a)return;S.act=null;if(!S.hold)cx.gaze?.look('camera');
+  function cancel(why){const a=S.act;if(!a)return;S.act=null;if(a.prevHome&&S.hold)S.hold.home=a.prevHome;   // 置く途中でやめたら、居場所は元のままif(a.restore){S.pose.crouch=a.restore.crouch;S.pose.lean=a.restore.lean}if(!S.hold)cx.gaze?.look('camera');
     a.resolve({ok:false,verb:a.verb,target:a.item?.id||'',text:'中断しました('+(why||'')+')',...posture(),t:now()})}
 
   function stepAct(dt){
@@ -3003,10 +3075,11 @@ function createBodyAction(cx){
     const p=posture(),v=VERBS[a.verb];let text;
     if(a.verb==='take')text=(S.hold?.item.name||'物')+'を'+sideJP(S.hand)+'手で取りました';
     else if(a.verb==='putback')text=(a.item?.name||'物')+'を元の場所へ戻しました';
+    else if(a.verb==='put')text=(a.item?.name||'物')+'を'+(a.label||'そこ')+'に置きました(ここが新しい居場所)';
     else if(a.verb==='reach')text=(a.item?.name||'物')+'へ'+sideJP(S.hand)+'手を伸ばしました';
     else text=S.hold?'持ち物はそのままで、待機ポーズに戻りました':'待機ポーズに戻りました';
     // 動作の後の姿勢: 取った・戻した手は自由に(持っていれば提げる)、伸ばした手はその物へ伸ばしたまま保つ
-    if(a.verb==='take'||a.verb==='putback')S.pose.goal[S.hand]=null;
+    if(a.verb==='take'||a.verb==='putback'||a.verb==='put')S.pose.goal[S.hand]=null;
     else if(a.verb==='reach'&&a.item){S.pose.goal[S.hand]={item:a.item.id};S.hp[S.hand]=null}
     finish(a,true,text);
   }
@@ -3056,7 +3129,7 @@ function createBodyAction(cx){
     vrm.scene.updateMatrixWorld(true);
     const cm=com(frame()||F3);S.comF=cm.front;
     const err=Math.abs(cm.front)<.003?0:cm.front-Math.sign(cm.front)*.003;   // 3mm以下は誤差として放っておく
-    const eng=S.w.L>.05||S.w.R>.05||S.hold||S.cr>.02||Math.abs(S.ul)>.01;   // 釣り合いを取る必要があるとき
+    const eng=!S.act?.bend&&(S.w.L>.05||S.w.R>.05||S.hold||S.cr>.02||Math.abs(S.ul)>.01);   // 釣り合いを取る必要があるとき(かがんで拾う間は、腰を引いて釣り合う想定で補正しない)
     S.counter=clampN(S.counter-(err*(eng?1:0))*Math.min(1,dt*6)*4,-.35,.35);
     // 倒れそう: 補正が上限に張り付いたまま重心が4cm以上ずれている状態が2秒続いたら知らせる(脳幹が待機ポーズへ戻す)
     if(S.strainT<0)S.strainT+=dt;   // 知らせた後の5秒は待つ
@@ -3090,12 +3163,13 @@ function createBodyAction(cx){
     if(!p||typeof p!=='object')return false;
     for(const s of ['left','right'])if(s in p){const v=p[s];   // 文字列なら向きの名前か物のid。{f,u,o} は数値のときだけ
       if(v&&typeof v==='object'&&(v.arm||['elev','az','bend'].some(k=>k in v))){   // 腕の角度。"+45" は今の角度(指示中ならその値)からの足し引き
-        const a=v.arm||v,F=frame(),cur=S.pose.goal[s]?.arm||(F?armAngles(F,s):{elev:0,az:0,bend:0}),o={};
+        const a=v.arm||v,F=frame(),cur={...(S.pose.goal[s]?.arm||(F?armAngles(F,s):{elev:0,az:0,bend:0}))},o={};if(cur.az==null)cur.az=0;
         for(const k of ['elev','az','bend']){const x=a[k];o[k]=x==null?cur[k]:typeof x==='string'&&/^[+-]/.test(x.trim())?cur[k]+(+x):+x;if(!Number.isFinite(o[k]))o[k]=cur[k]}
         o.elev=clampN(o.elev,0,180);o.az=clampN(o.az,-45,135);o.bend=clampN(o.bend,0,150);S.pose.goal[s]={arm:o};continue}
       S.pose.goal[s]=!v||v==='down'?null:typeof v==='string'?(DIRS[v]?{dir:v}:cx.find(v)?{item:v}:S.pose.goal[s]):v.dir&&DIRS[v.dir]?{dir:v.dir}:v.item?{item:v.item}:['f','u','o'].every(k=>Number.isFinite(+(v[k]??0)))?{f:+(v.f??0),u:+(v.u??0),o:+(v.o??0)}:S.pose.goal[s]}
-    if('crouch'in p)S.pose.crouch=clampN(+p.crouch||0,0,1);
-    if('lean'in p)S.pose.lean=clampN(+p.lean||0,-30,45)*Math.PI/180;
+    const tgt=S.act?.restore||S.pose;   // かがんで拾っている途中の指示は、拾い終わった後の姿勢として覚える
+    if('crouch'in p)tgt.crouch=clampN(+p.crouch||0,0,1);
+    if('lean'in p)tgt.lean=clampN(+p.lean||0,-30,45)*Math.PI/180;
     if('turn'in p)S.pose.turn=clampN(+p.turn||0,-90,90)*Math.PI/180;
     sync();return true;
   }
@@ -3142,7 +3216,7 @@ function createBodyAction(cx){
     const parts=[];
     for(const s of ['right','left']){const g=goalJP(S.pose.goal[s]),hd=S.hold?.side===s;
       parts.push(sideJP(s)+'手'+(hd?'で'+S.hold.item.name+'を持ち、':'は')+(S.act&&S.hand===s?'動作中':g||(hd?'提げている':'下ろしている')))}
-    if(F)parts.push('腕の角度 '+['right','left'].map(s=>{const a=armAngles(F,s);return sideJP(s)+': 上げ'+a.elev+'°・向き'+a.az+'°・肘'+a.bend+'°'}).join(' / '));
+    if(F)parts.push('腕の角度 '+['right','left'].map(s=>{const a=armAngles(F,s);return sideJP(s)+': 上げ'+a.elev+'°'+(a.az==null?'':'・向き'+a.az+'°')+'・肘'+a.bend+'°'}).join(' / '));
     if(S.pose.crouch>0||S.cr>.01)parts.push('しゃがみ'+Math.round(S.cr*100)+'%'+(Math.abs(S.cr-S.pose.crouch)>.05?'(→'+Math.round(S.pose.crouch*100)+'%へ動いている)':''));
     parts.push('上体は'+(lean===0?'まっすぐ':(lean>0?'前へ':'後ろへ')+Math.abs(lean)+'°傾いている')+'(手を伸ばす前傾'+(Math.round(S.lean*180/Math.PI)||0)+'°と、重心を整える補正'+(Math.round(S.counter*180/Math.PI)||0)+'°の合計)');
     parts.push(Math.abs(yaw)<2?'体は正面のまま':'体は元の向きから'+(yaw>0?'左':'右')+Math.abs(yaw)+'°向いている');
@@ -3159,7 +3233,7 @@ function createBodyAction(cx){
       holding:S.hold?{id:S.hold.item.id,name:S.hold.item.name,hand:S.hold.side}:null,
       reachable:cx.items().filter(i=>i.id!=='avatar').slice(0,8).map(it=>{
         if(S.hold?.item===it)return {id:it.id,name:it.name,dist:0,rel:0,reachable:true,held:true};
-        const side=pickSide(F,graspPoint(it,false)),r=reachInfo(F,it,side),c=!r.ok&&F.leg?reachInfo(F,it,side,(1-S.cr)*CROUCH*F.leg).ok:false;return {id:it.id,name:it.name,dist:+r.dist.toFixed(2),rel:+r.rel.toFixed(2),reachable:r.ok,crouch:c,held:false}})});
+        const side=pickSide(F,graspPoint(it,false)),r=reachInfo(F,it,side),c=!r.ok&&F.leg&&r.dist<1.6*F.A[side]+F.leg?!!bendFor(F,it,side):false;return {id:it.id,name:it.name,dist:+r.dist.toFixed(2),rel:+r.rel.toFixed(2),reachable:r.ok,crouch:c,held:false}})});
   }
   /** 物を、いまの体の「手の届く所」へ置く(台に載せた高さ)。戻り: 置いた位置 */
   function placeReachable(id){
@@ -3171,10 +3245,10 @@ function createBodyAction(cx){
   }
   return {run,update,cancel,posture,placeReachable,sync,reachInfo:(id,hand)=>{const F=frame(),it=cx.find(id);if(!F||!it)return null;const s=pickSide(F,graspPoint(it,false),hand);return {side:s,...reachInfo(F,it,s)}},
     pose:setPose,
-    state:()=>({busy:!!S.act,holding:S.hold?.item.id||null,target:S.act?.item?.id||null,phase:S.act?S.act.phases[S.act.i][0]:null}),busy:()=>!!S.act,holding:()=>S.hold?.item.id||null,verbs:()=>Object.keys(VERBS).map(k=>({id:k,label:VERBS[k]})),_S:S};
+    state:()=>({busy:!!S.act,holding:S.hold?.item.id||null,target:S.act?.item?.id||null,phase:S.act?S.act.phases[S.act.i][0]:null}),busy:()=>!!S.act,holding:()=>S.hold?.item.id||null,home:()=>S.hold?.home?{...S.hold.home}:null,verbs:()=>Object.keys(VERBS).map(k=>({id:k,label:VERBS[k]})),_S:S};
 }
 
-return {createBodyAction};})();
+return {createBodyAction,solveArm};})();
 const {createVision}=(()=>{
 // vision.js — 視覚(記号の視覚 v0): 目の位置と向きから「いま見えている物」を求め、変化(見えた・見えなくなった・動いた・手が届くようになった)を出来事にする。
 // 画像は使わない(LLMもGPUも使わない。数値だけ)。規則: vision_rules.md
@@ -3238,7 +3312,8 @@ function createVision(o){
     for(const s of sensors){try{const x=s.text?.();if(x)L.push(x)}catch{}}
     return L.join('\n');
   }
-  return {step,text,seen:()=>seen.map(r=>({...r,pos:r.pos.toArray()})),events:()=>events.slice(),addSource:f=>sources.push(f),addSensor:s=>{sensors.push(s);return()=>{const i=sensors.indexOf(s);if(i>=0)sensors.splice(i,1)}},cfg};
+  function reset(){mem.clear();events.length=0;seen=[];ready=false}   // 場所を移ったとき(物が入れ替わっても「無くなった・現れた」を出さない)
+  return {step,text,reset,seen:()=>seen.map(r=>({...r,pos:r.pos.toArray()})),events:()=>events.slice(),addSource:f=>sources.push(f),addSensor:s=>{sensors.push(s);return()=>{const i=sensors.indexOf(s);if(i>=0)sensors.splice(i,1)}},cfg};
 }
 return {createVision};})();
 const {createIntegrator}=(()=>{
@@ -3366,16 +3441,221 @@ function createAffect(o={}){
     DRIVE_JP};
 }
 return {createAffect};})();
+const {createRoomMap}=(()=>{
+// room_map.js — 部屋の地図(海馬): 歩いた所・見た所・壁・物を最後に見た場所を、体験から覚える。道順も引く
+// 依存なし。座標は部屋の中心が原点、x=東、z=南(m)。真の配置は知らない。体が行った所・目に入った所だけを覚える。
+//   const map=createRoomMap({size:5,cell:.25,now});
+//   map.visit(x,z) 歩いた / map.look({x,z,h},fov度,range) 目に入った範囲(壁まで) / map.saw(id,name,x,z) → {moved,from}|null 物を見た
+//   map.plan({x,z},{x,z},blocked(x,z)) → 途中の点 [{x,z}…](最後は目的地)|null  / map.frontier({x,z}) → まだ見ていない近い所 {x,z,region}|null
+//   map.region(x,z) → '北西の隅' など / map.stats() / map.text(pose) / map.dump() / map.load(o) / map.reset()
+function createRoomMap(o={}){
+  const L=o.size||5,C=o.cell||.25,N=Math.round(L/C),now=o.now||(()=>Date.now());
+  let seen=new Uint8Array(N*N),visit=new Uint16Array(N*N),wall={N:new Uint8Array(N),S:new Uint8Array(N),E:new Uint8Array(N),W:new Uint8Array(N)};
+  const items=new Map();   // id → {name,x,z,t,n}
+  const ix=v=>Math.max(0,Math.min(N-1,Math.floor((v+L/2)/C))),cc=i=>-L/2+(i+.5)*C,K=(i,j)=>j*N+i;
+  const T3=L/6;
+  function region(x,z){const ew=x<-T3?'西':x>T3?'東':'',ns=z<-T3?'北':z>T3?'南':'';
+    if(ew&&ns)return ns+ew+'の隅';if(ns||ew)return (ns||ew)+'の壁ぎわ';return '中央付近'}
+  function visitAt(x,z){const k=K(ix(x),ix(z));if(visit[k]<65535)visit[k]++;seen[k]=1}
+  function look(p,fov=150,range=8){
+    const n=Math.max(2,Math.ceil(fov/3));
+    for(let a=0;a<=n;a++){const h=p.h+((a/n)-.5)*fov*Math.PI/180,dx=Math.sin(h),dz=Math.cos(h);let x=p.x,z=p.z;
+      for(let d=0;d<=range;d+=C*.4){x=p.x+dx*d;z=p.z+dz*d;
+        if(x<=-L/2||x>=L/2||z<=-L/2||z>=L/2){   // 壁に当たった: どの壁のどのあたりか
+          if(z<=-L/2)wall.N[ix(x)]=1;else if(z>=L/2)wall.S[ix(x)]=1;else if(x<=-L/2)wall.W[ix(z)]=1;else wall.E[ix(z)]=1;break}
+        seen[K(ix(x),ix(z))]=1}}
+  }
+  function saw(id,name,x,z){
+    const m=items.get(id),t=now();let r=null;
+    if(m&&Math.hypot(m.x-x,m.z-z)>.3)r={moved:true,from:{x:m.x,z:m.z,region:region(m.x,m.z)},to:{x,z,region:region(x,z)},since:t-m.t};
+    items.set(id,{name,x:+x.toFixed(2),z:+z.toFixed(2),t,n:(m?.n||0)+1});return r;
+  }
+  /** A*(8方向)。blocked(x,z) が true のマスは通らない(始点と終点のマスは通れるとみなす)。結果は見通しの良い点だけに間引く */
+  function plan(a,b,blocked){
+    const si=ix(a.x),sj=ix(a.z),gi=ix(b.x),gj=ix(b.z),S=K(si,sj),G=K(gi,gj);
+    const free=k=>k===S||k===G||!blocked(cc(k%N),cc(Math.floor(k/N)));
+    const g=new Float32Array(N*N).fill(Infinity),from=new Int32Array(N*N).fill(-1),open=new Set([S]),done=new Uint8Array(N*N);g[S]=0;
+    const hh=k=>Math.hypot(k%N-gi,Math.floor(k/N)-gj);
+    while(open.size){let cur=-1,best=Infinity;for(const k of open){const f=g[k]+hh(k);if(f<best){best=f;cur=k}}
+      if(cur===G)break;open.delete(cur);done[cur]=1;const ci=cur%N,cj=Math.floor(cur/N);
+      for(let di=-1;di<=1;di++)for(let dj=-1;dj<=1;dj++){if(!di&&!dj)continue;const ni=ci+di,nj=cj+dj;if(ni<0||nj<0||ni>=N||nj>=N)continue;const k=K(ni,nj);
+        if(done[k]||!free(k))continue;if(di&&dj&&(!free(K(ci+di,cj))||!free(K(ci,cj+dj))))continue;   // 角をすり抜けない
+        const ng=g[cur]+(di&&dj?Math.SQRT2:1);if(ng<g[k]){g[k]=ng;from[k]=cur;open.add(k)}}}
+    if(from[G]<0&&S!==G)return null;
+    const cells=[];for(let k=G;k!==-1&&k!==S;k=from[k])cells.unshift({x:cc(k%N),z:cc(Math.floor(k/N))});
+    if(!cells.length)return [{x:b.x,z:b.z}];
+    cells[cells.length-1]={x:b.x,z:b.z};
+    const clear=(p,q)=>{const d=Math.hypot(q.x-p.x,q.z-p.z),n=Math.ceil(d/(C*.3));for(let s=1;s<n;s++){const x=p.x+(q.x-p.x)*s/n,z=p.z+(q.z-p.z)*s/n,k=K(ix(x),ix(z));if(!free(k))return false}return true};
+    const out=[];let p={x:a.x,z:a.z},i=0;
+    while(i<cells.length){let j=cells.length-1;while(j>i&&!clear(p,cells[j]))j--;out.push(cells[j]);p=cells[j];i=j+1}
+    return out;
+  }
+  function frontier(p,minD=.6){let best=null;
+    for(let j=0;j<N;j++)for(let i=0;i<N;i++){if(seen[K(i,j)])continue;const x=cc(i),z=cc(j),d=Math.hypot(x-p.x,z-p.z);if(d<minD)continue;
+      let u=0;for(let dj=-1;dj<=1;dj++)for(let di=-1;di<=1;di++){const a=i+di,b=j+dj;if(a>=0&&b>=0&&a<N&&b<N&&!seen[K(a,b)])u++}
+      const s=d-u*.08;if(!best||s<best.s)best={x,z,s,region:region(x,z)}}
+    if(best)return {x:best.x,z:best.z,region:best.region,kind:'unseen'};
+    const R3=[-1,0,1].flatMap(a=>[-1,0,1].map(b=>({x:a*L/3,z:b*L/3}))).map(c=>({...c,x:c.x*.85,z:c.z*.85}));   // 9つの区画の中心(壁から少し内側)
+    const cand=R3.filter(c=>{let v=0;for(let j=0;j<N;j++)for(let i=0;i<N;i++)if(visit[K(i,j)]&&region(cc(i),cc(j))===region(c.x,c.z))v++;return v===0&&Math.hypot(c.x-p.x,c.z-p.z)>minD});
+    if(!cand.length)return null;cand.sort((a,b)=>Math.hypot(a.x-p.x,a.z-p.z)-Math.hypot(b.x-p.x,b.z-p.z));
+    return {x:cand[0].x,z:cand[0].z,region:region(cand[0].x,cand[0].z),kind:'unvisited'};
+  }
+  function stats(){let s=0,v=0;for(let k=0;k<N*N;k++){if(seen[k])s++;if(visit[k])v++}
+    const w={};for(const d of ['N','S','E','W'])w[d]=wall[d].reduce((a,b)=>a+b,0)/N;
+    return {seen:s/(N*N),visited:v/(N*N),walls:w,items:items.size}}
+  const JPD={N:'北',S:'南',E:'東',W:'西'};
+  function ago(ms){const s=Math.round(ms/1000);return s<60?s+'秒前':s<3600?Math.round(s/60)+'分前':Math.round(s/3600)+'時間前'}
+  function text(pose){
+    const st=stats();if(st.seen===0&&!items.size)return '【部屋の地図(覚えていること)】まだ何も覚えていません。歩いたり見回したりすると覚えます。';
+    const un={};for(let j=0;j<N;j++)for(let i=0;i<N;i++)if(!seen[K(i,j)]){const r=region(cc(i),cc(j));un[r]=(un[r]||0)+1}
+    const unseen=Object.entries(un).filter(([,n])=>n>=6).sort((a,b)=>b[1]-a[1]).map(([r])=>r);
+    const walls=Object.entries(st.walls).filter(([,f])=>f>.5).map(([d])=>JPD[d]);
+    const its=[...items.entries()].sort((a,b)=>b[1].t-a[1].t).slice(0,8).map(([id,m])=>{let rel='';
+      if(pose){const dx=m.x-pose.x,dz=m.z-pose.z,f=dx*Math.sin(pose.h)+dz*Math.cos(pose.h),r=dx*-Math.cos(pose.h)+dz*Math.sin(pose.h),d=Math.hypot(dx,dz);
+        rel='・いまの体から'+(f>=0?'前':'後ろ')+(Math.abs(r)>.3*d?(r>0?'右':'左'):'')+d.toFixed(1)+'m'}
+      return m.name+'(id='+id+'): '+region(m.x,m.z)+rel+'、'+ago(now()-m.t)+'に見た'});
+    return '【部屋の地図(覚えていること。自分で見た・歩いた所だけ)】見た範囲: 部屋の'+Math.round(st.seen*100)+'%'+(unseen.length?'(まだよく見ていない所: '+unseen.slice(0,3).join('・')+')':'(ほぼ全部見た)')+'。歩いた所: '+Math.round(st.visited*100)+'%。'+(walls.length?'見た壁: '+walls.join('・')+'。':'')+
+      (its.length?'\n物を最後に見た場所:\n'+its.map(s=>'- '+s).join('\n'):'');
+  }
+  const pack=a=>Array.from(a).join(','),unpack=(s,A,n)=>{const v=String(s||'').split(',').map(Number);return v.length===n&&v.every(Number.isFinite)?A.from(v):null};
+  return {
+    visit:visitAt,look,saw,plan,frontier,region,stats,text,
+    knownItems:()=>[...items.entries()].map(([id,m])=>({id,...m})),
+    dump:()=>({v:1,N,seen:pack(seen),visit:pack(visit),wall:Object.fromEntries(Object.entries(wall).map(([d,a])=>[d,pack(a)])),items:[...items.entries()]}),
+    load(d){if(!d||d.N!==N)return false;const s=unpack(d.seen,Uint8Array,N*N),v=unpack(d.visit,Uint16Array,N*N);if(s)seen=s;if(v)visit=v;
+      for(const k of ['N','S','E','W']){const w=unpack(d.wall?.[k],Uint8Array,N);if(w)wall[k]=w}items.clear();for(const [id,m] of d.items||[])if(m&&Number.isFinite(m.x))items.set(id,m);return true},
+    reset(){seen=new Uint8Array(N*N);visit=new Uint16Array(N*N);for(const k in wall)wall[k]=new Uint8Array(N);items.clear()},
+  };
+}
+return {createRoomMap};})();
+const {createLocomotion}=(()=>{
+// locomotion.js — 歩く(自前の脚IK)。体の根(root)を床の上で動かし、足は床に置いたまま一歩ずつ運ぶ。VRMAの歩きは使わない
+// 依存なし(three と、body_action.js の solveArm を外から渡す)。ルールは locomotion_rules.md。
+//   const loco=createLocomotion({THREE,getVrm,root,solveArm,bounds,obstacles,busyLegs,now});
+//   loco.walkTo({x,z,stopAt,target,label,via}) → Promise<{ok,text,dist,steps}>   目的地(物なら stopAt だけ手前で止まる)。via=[{x,z}…] 途中で通る点(止まらずに通り過ぎる)
+//   loco.turnTo({x,z}) → Promise   その場で向きを変える(足踏みしながら)
+//   loco.stop() / loco.update(dt)(毎フレーム、身体操作のあと) / loco.pose() → {x,z,h(体の前の向き。ラジアン、0=+z)} / loco.setPose({x,z,h}) / loco.walking()
+//   bounds() → {minX,maxX,minZ,maxZ} か null(壁なし) / obstacles() → [{id,name,x,z,r}](床の上の物。r=半径m)
+function createLocomotion(o){
+  const {THREE}=o,V=THREE.Vector3,Q=THREE.Quaternion,UP=new V(0,1,0);
+  const wrap=a=>((a+Math.PI)%(2*Math.PI)+2*Math.PI)%(2*Math.PI)-Math.PI,clamp=(v,a,b)=>Math.min(b,Math.max(a,v));
+  const wp=b=>b.getWorldPosition(new V());
+  const fv=h=>new V(Math.sin(h),0,Math.cos(h)),rv=h=>new V(-Math.cos(h),0,Math.sin(h));   // 体の前と右(右肩の側)
+  const S={x:0,z:0,ry:0,fa:null,drop:0,vel:0,job:null,feet:null,off:null,legBase:null,vrmId:null,leg:.8,last:-1,steps:0,dist:0};
+  const BODY_R=.2;   // 体の半径(m)。物とぶつかる判定に使う
+  const legsOf=vrm=>{const g=n=>vrm.humanoid?.getNormalizedBoneNode(n);const L=['left','right'].map(s=>({U:g(s+'UpperLeg'),L:g(s+'LowerLeg'),H:g(s+'Foot')}));return L.every(l=>l.U&&l.L&&l.H)?L:null};
+  function facing(vrm){   // 体の前の向き(両肩から測る。VRM0/1の向きの違いに左右されない)
+    const g=n=>vrm.humanoid?.getNormalizedBoneNode(n),l=g('leftUpperArm'),r=g('rightUpperArm');if(!l||!r)return 0;
+    vrm.scene.updateMatrixWorld(true);const out=wp(r).sub(wp(l));out.y=0;if(out.lengthSq()<1e-8)return 0;out.normalize();
+    const f=new V().crossVectors(UP,out);return Math.atan2(f.x,f.z);
+  }
+  const head=()=>S.ry+(S.fa||0);
+  const apply=()=>{o.root.position.set(S.x,-S.drop,S.z);o.root.rotation.y=S.ry;o.root.updateMatrixWorld(true)};
+  function finish(ok,text){const j=S.job;if(!j)return;S.job=null;S.vel=0;j.resolve({ok,text,dist:+S.dist.toFixed(2),steps:S.steps,target:j.target||''})}
+  function start(job){
+    if(S.job)finish(false,'次の指示が来たので、歩くのをやめました');
+    S.dist=0;S.steps=0;return new Promise(res=>{S.job={...job,resolve:res,t:0}});
+  }
+  // 足の置き場(体の位置 x,z と向き h のときの、足首の位置)
+  const restAt=(i,x,z,h)=>{const f=S.off[i];return new V(x,0,z).addScaledVector(fv(h),f.a).addScaledVector(rv(h),f.b).setY(f.y)};
+  function update(dt){
+    const vrm=o.getVrm();if(!vrm){S.job&&finish(false,'体がありません');return}
+    if(S.vrmId!==vrm.scene.uuid){S.vrmId=vrm.scene.uuid;S.feet=null;S.legBase=null;S.off=null;apply();S.fa=wrap(facing(vrm)-S.ry)}
+    apply();
+    if(!S.job&&!S.feet){if(S.drop>0){S.drop=0;apply()}return}
+    const legs=legsOf(vrm);if(!legs){S.feet=null;finish(false,'この体には脚の骨が無いので歩けません');return}
+    if(S.job&&!S.feet&&o.busyLegs?.()){S.job.t+=dt;if(S.job.t>3)finish(false,'しゃがんだままなので歩けません(先に立ってください)');return}   // 脚を別の動作が使っている
+    // 脚を立った形に戻してから測る(前のフレームの曲げが残らないように)
+    if(!S.legBase)S.legBase=legs.flatMap(l=>[l.U,l.L,l.H]).map(b=>[b,b.quaternion.clone()]);else for(const [b,q] of S.legBase)b.quaternion.copy(q);
+    vrm.scene.updateMatrixWorld(true);
+    if(!S.feet){   // 歩き始め: 立った足の位置を「体から見た足の置き場」として覚える
+      const h=head();S.leg=wp(legs[0].U).distanceTo(wp(legs[0].L))+wp(legs[0].L).distanceTo(wp(legs[0].H))||.8;
+      S.off=legs.map(l=>{const p=wp(l.H),d=p.clone().sub(new V(S.x,0,S.z));return {a:d.dot(fv(h)),b:d.dot(rv(h)),y:p.y+S.drop}});
+      S.feet=legs.map((l,i)=>({P:restAt(i,S.x,S.z,h),sw:null}));S.last=-1;
+    }
+    const L=S.leg,vmax=.85*L,Ts=.4,lift=.08*L,j=S.job;let h=head(),dh=0,vDes=0;
+    if(j){
+      j.t+=dt;if(j.t>40){finish(false,'40秒歩いても着かなかったので、止まりました');}
+      else{
+        let wantH=null,rem=0;
+        while(j.goal&&j.via?.length&&Math.hypot(j.goal.x-S.x,j.goal.z-S.z)<.25)j.goal=j.via.shift();   // 途中の点は近づいたら次へ(止まらない)
+        if(j.goal){const last=!j.via?.length,dx=j.goal.x-S.x,dz=j.goal.z-S.z,d=Math.hypot(dx,dz);rem=last?d-(j.stopAt||0):d+1;if(rem>.04)wantH=Math.atan2(dx,dz);else if(j.face!==false&&d>.05)wantH=Math.atan2(dx,dz);if(rem<=.04)j.arrived=true}
+        if(j.faceTo){const dx=j.faceTo.x-S.x,dz=j.faceTo.z-S.z;if(Math.hypot(dx,dz)>.05&&(j.arrived||!j.goal))wantH=Math.atan2(dx,dz)}
+        if(j.faceH!=null&&(j.arrived||!j.goal))wantH=j.faceH;
+        // よける: 進む先の近くにある物から少し離れる向きへ曲がる(ぶつかりそうなら止まる)
+        if(wantH!=null&&rem>.04){
+          let side=0;for(const ob of o.obstacles?.()||[]){if(ob.id===j.target)continue;
+            const rx=ob.x-S.x,rz=ob.z-S.z,d=Math.hypot(rx,rz),ahead=(rx*Math.sin(wantH)+rz*Math.cos(wantH));if(ahead<=0||d>ob.r+BODY_R+1||d>rem+(j.stopAt||0)+ob.r)continue;
+            const lat=rx*-Math.cos(wantH)+rz*Math.sin(wantH);if(Math.abs(lat)<ob.r+BODY_R+.1){j.av=j.av||{};const sg=j.av[ob.id]??=(lat>=0?-1:1);side+=sg*clamp(1.3-(d-ob.r-BODY_R),0,1)}}   // よける側は一度決めたら変えない(左右に迷わない)   // 右にあれば左へ
+          wantH+=clamp(side,-1,1)*.9;
+        }
+        if(wantH!=null)dh=wrap(wantH-h);
+        S.ry+=clamp(dh,-2.4*dt,2.4*dt);
+        if(rem>.04&&Math.abs(dh)<.7)vDes=Math.min(vmax,rem*1.8+.08)*Math.max(0,Math.cos(dh));
+        if(j.arrived&&Math.abs(dh)<.06&&!S.feet.some(f=>f.sw)&&Math.abs(S.vel)<.03)j.settle=(j.settle||0)+dt;
+      }
+    }
+    S.vel+=(vDes-S.vel)*Math.min(1,dt*5);
+    h=head();
+    if(Math.abs(S.vel)>1e-4){
+      let nx=S.x+Math.sin(h)*S.vel*dt,nz=S.z+Math.cos(h)*S.vel*dt,stop=null;
+      const B=o.bounds?.();if(B){const m=BODY_R+.05,cx=clamp(nx,B.minX+m,B.maxX-m),cz=clamp(nz,B.minZ+m,B.maxZ-m);if(cx!==nx||cz!==nz){nx=cx;nz=cz;stop='壁に着いたので止まりました'}}
+      for(const ob of o.obstacles?.()||[]){if(j&&ob.id===j.target)continue;const d0=Math.hypot(ob.x-S.x,ob.z-S.z),d1=Math.hypot(ob.x-nx,ob.z-nz);
+        if(d1<ob.r+BODY_R&&d1<d0){nx=S.x;nz=S.z;stop=ob.name+'にぶつかりそうなので、手前で止まりました';break}}
+      S.dist+=Math.hypot(nx-S.x,nz-S.z);S.x=nx;S.z=nz;
+      if(stop&&j){j.stopText=stop;j.goal=null;j.faceTo=null;j.faceH=null;j.arrived=true;S.vel=0}
+    }
+    // 腰を少し下げる(脚が伸び切ると足が床に届かないため)。歩く速さに応じて少し深く、一歩ごとに上下する
+    const spd=Math.abs(S.vel)/vmax,swing=S.feet.find(f=>f.sw);
+    const wantDrop=(S.job||S.feet.some(f=>f.sw))?L*(.03+.05*spd)+(swing?Math.sin(Math.PI*swing.sw.t)*-.012*L:0):0;
+    S.drop+=(wantDrop-S.drop)*Math.min(1,dt*8);
+    apply();vrm.scene.updateMatrixWorld(true);
+    // 足: 片足ずつ。振り出す足は「少し先の体の位置での置き場」へ弧を描いて運ぶ
+    for(let i=0;i<2;i++){const f=S.feet[i];if(!f.sw)continue;
+      f.sw.t=Math.min(1,f.sw.t+dt/Ts);const r=(1-f.sw.t)*Ts,ph=h+clamp(dh,-2.4*r,2.4*r);   // 足が着くときの体の位置と向きを見込む
+      f.sw.to=restAt(i,S.x+Math.sin(h)*S.vel*r,S.z+Math.cos(h)*S.vel*r,ph).addScaledVector(fv(h),S.vel*Ts*.5);
+      const s=f.sw.t*f.sw.t*(3-2*f.sw.t);f.P=f.sw.from.clone().lerp(f.sw.to,s);f.P.y+=lift*Math.sin(Math.PI*f.sw.t);
+      if(f.sw.t>=1){f.P=f.sw.to.clone();f.sw=null;S.last=i;S.steps++}}
+    if(!S.feet.some(f=>f.sw)){
+      const moving=Math.abs(S.vel)>.02||Math.abs(dh)>.03,err=S.feet.map((f,i)=>f.P.distanceTo(restAt(i,S.x,S.z,h)));
+      let pick=-1;
+      if(moving){pick=S.last===0?1:0;if(err[pick]<.02*L&&err[1-pick]>err[pick])pick=1-pick}
+      else{const m=Math.max(...err);if(m>.008*L)pick=err.indexOf(m)}
+      if(pick>=0)S.feet[pick].sw={from:S.feet[pick].P.clone(),to:null,t:0};
+      else if(j&&j.arrived&&(j.settle||0)>.15)finish(!j.stopText||/壁/.test(j.stopText)?true:false,j.stopText||j.doneText||'着きました');
+    }
+    // 脚のIK: 膝は前へ曲げる。足首は床に平らなまま(立った形の足の向きを、体の向きに合わせて保つ)
+    const natQ=legs.map(l=>l.H.getWorldQuaternion(new Q()));
+    legs.forEach((l,i)=>{o.solveArm(THREE,l,S.feet[i].P,fv(h).addScaledVector(UP,.1),1);
+      l.H.quaternion.copy(l.H.parent.getWorldQuaternion(new Q()).invert().multiply(natQ[i]));l.H.updateMatrixWorld(true)});
+    // 止まって足がそろい、腰も戻ったら、脚を手放す(立った形に戻す)
+    if(!S.job&&!S.feet.some(f=>f.sw)&&S.drop<L*.002){for(const [b,q] of S.legBase)b.quaternion.copy(q);S.legBase=null;S.feet=null;S.drop=0;apply()}
+  }
+  return {
+    update,
+    walkTo:({x,z,stopAt=0,target='',label='',faceTo=null,via=null})=>{const pts=[...(via||[]),{x,z}];return start({goal:pts.shift(),via:pts,stopAt,target,label,faceTo})},
+    turnTo:({x,z,h})=>start({faceTo:Number.isFinite(x)?{x,z}:null,faceH:Number.isFinite(h)?h:null,arrived:true,doneText:'向きを変えました'}),
+    stop:()=>{if(S.job){S.job.goal=null;S.job.faceTo=null;S.job.faceH=null;S.job.arrived=true;S.job.stopText=S.job.stopText||'止まりました'}},
+    cancel:()=>finish(false,'歩くのを取りやめました'),
+    pose:()=>({x:S.x,z:S.z,h:head()}),
+    setPose:({x=0,z=0,h=null}={})=>{if(S.job)finish(false,'場所が変わったので、歩くのをやめました');S.x=x;S.z=z;if(h!=null)S.ry=wrap(h-(S.fa||0));S.vel=0;
+      if(S.legBase){for(const [b,q] of S.legBase)b.quaternion.copy(q)}S.legBase=null;S.feet=null;S.drop=0;apply()},
+    walking:()=>!!S.job,debug:()=>S,
+    stepping:()=>!!S.feet,
+    state:()=>({x:+S.x.toFixed(2),z:+S.z.toFixed(2),h:+(head()*180/Math.PI).toFixed(0),walking:!!S.job,target:S.job?.target||null,label:S.job?.label||'',dist:+S.dist.toFixed(2),steps:S.steps}),
+  };
+}
+return {createLocomotion};})();
 const BodyImage=(()=>{const {reader,writer}=createBodyImage();try{writer.load(JSON.parse(store.get('bodyImage','null')))}catch{}
   let tm=0;reader.on(()=>{clearTimeout(tm);tm=setTimeout(()=>{try{store.set('bodyImage',JSON.stringify(reader.toJSON()))}catch{}},1500)});
   return {reader,writer}})();
 const BodyAct=createBodyAction({THREE,getVrm:()=>vrm,fl:()=>vrm?.meta?.metaVersion==='0'?-1:1,fingerSign:s=>Math.sign(armZ[s])||1,
   items:()=>World.items,find:id=>World.find(id),worldUpdate:(id,p)=>World.update(id,{...p,keep:true}),gaze:Gaze,image:BodyImage.writer,
-  stopMotion:()=>{Sequencer.cancel();for(const m of Motion.mods)m.stop?.()},emit:(e,d)=>Bus.emit(e,d)});
+  stopMotion:()=>{Sequencer.cancel();for(const m of Motion.mods)m.stop?.()},emit:(e,d)=>Bus.emit(e,d),canWalk:()=>{try{return Place.current==='room'}catch{return false}}});
 { // 体が読み込まれたら、手元フラグの付いた物を届く位置へ置く(数フレーム待って骨の位置が落ち着いてから)
   let pending=true,wait=0;const placed=new Set();   // placed: この体のために置き済みの物(世界の読み込みが体より遅くても置けるように)
   Bus.on('avatar:fit',()=>{pending=true;wait=0;placed.clear()});Bus.on('world:changed',()=>{pending=true});
-  window.bodyTick=dt=>{BodyAct.update(dt);if(pending&&++wait>20){pending=false;
+  window.bodyTick=dt=>{BodyAct.update(dt);window.locoTick?.(dt);if(pending&&++wait>20){pending=false;
     for(const it of World.items)if(it.reach&&it.id!=='avatar'&&!placed.has(it.id)){if(BodyAct.placeReachable(it.id))placed.add(it.id);else pending=true}}};
 }
 // 姿勢の指示を検査する。手: "front|up|side|chest|forward_up|low|down"・物のid・{"f":前,"u":上,"o":外}(腕の長さの割合 -1〜1)。down/rest/none = 楽に下ろす
@@ -3404,17 +3684,23 @@ BrainExt.push({key:'body',
   parse(r){
     let o=r;if(typeof r==='string'){const m=r.trim().match(/^([a-z]+)[\s:：]*(.*)$/i);o=m?{verb:m[1],target:m[2]}:null}
     if(!o||typeof o!=='object'||Array.isArray(o))return null;
-    const pose=parseBodyPose(o);
+    const pose=parseBodyPose(o),move=('walk' in o||'face' in o||String(o.verb||'').toLowerCase()==='walk')?parseMove(o):null;
+    if(String(o.verb||'').toLowerCase()==='walk')return move||pose?{pose,move}:null;
     const verb=String(o.verb||'').toLowerCase(),target=String(o.target||'').trim(),hand=o.hand==='left'||o.hand==='right'?o.hand:undefined;
-    if(!verb||!BodyAct.verbs().some(v=>v.id===verb)){if(verb)Bus.emit('error','AIが知らない身体の動詞を指定しました: '+verb);return pose?{pose}:null}
-    if((verb==='take'||verb==='reach')&&!World.find(target)){Bus.emit('error','AIが世界に無い物を指定したため、身体操作を無視しました: '+target);return pose?{pose}:null}
-    return {verb,target:verb==='take'||verb==='reach'?target:'',hand,pose};
+    if(!verb||!BodyAct.verbs().some(v=>v.id===verb)){if(verb)Bus.emit('error','AIが知らない身体の動詞を指定しました: '+verb);return pose||move?{pose,move}:null}
+    if(verb==='put')return {verb,put:o.target??o.at??o.where??'here',pose,move};
+    if((verb==='take'||verb==='reach')&&!World.find(target)){Bus.emit('error','AIが世界に無い物を指定したため、身体操作を無視しました: '+target);return pose||move?{pose,move}:null}
+    return {verb,target:verb==='take'||verb==='reach'?target:'',hand,pose,move};
   },
-  label:v=>'身体: '+[v.verb?v.verb+(v.target?' '+v.target:''):'',v.pose?poseLabel(v.pose):''].filter(Boolean).join(' / '),
-  hint:()=>' 身体操作: 返答JSONの任意項目 body で、自分の手で物を扱えます。形式 {"verb":"take","target":"物のid"}(手を指定するなら "hand":"right"|"left")。verb: take=取る / putback=持っている物を元の場所へ戻す / reach=手を伸ばす(伸ばしたまま保つ。持っている物を target にすると、持ったまま前へ差し出す) / rest=待機ポーズに戻る。姿勢も同じ body に書けます(verb と一緒でも、姿勢だけでも可): "right"/"left"=手の行き先("front"前へ差し出す/"up"上へ掲げる/"side"横へ広げる/"chest"胸の前/"forward_up"斜め上/"low"前の下の方/"down"楽に下ろす/物のid/{"f":前,"u":上,"o":外}を腕の長さの割合-1〜1で)、"crouch"=しゃがむ深さ0〜1(0で立つ)、"lean"=上体の傾き(度、前が+)、"turn"=体の向き(度、左が+)。例 {"right":"up","crouch":0.5}。腕の角度でも書けます: {"right":{"elev":90,"az":90,"bend":0}}(elev=腕を上げる角度 0下・90水平・180真上、az=向き 0前・90横、bend=肘の曲げ 0まっすぐ)。"+45" のように書くと今の角度からの足し引き(例 {"left":{"elev":"+45"}})。今の角度は【身体イメージ】の「腕の角度」にあります。角度や「まっすぐ」「水平」を頼まれたらこの形を使ってください。決まった待機の形はなく、姿勢は次の指示まで保たれます。自分の気持ちや話に合わせて自由に体を動かしてください。床の物は、しゃがんでから手を伸ばします。腕や重心の細かい計算は体の動作モジュールが自分で行い、終わると結果が下の【身体イメージ】に載ります(読み取り専用で、あなたは書き換えられません)。届かない物は「届かない」と報告されます。操作のあとの言葉は、報告の内容に合わせてください。いまの体の様子は【身体イメージ】に載ります。',
-  hintShort:()=>'身体操作は body:{"verb":"take|putback|reach|rest","target":"id"} / 姿勢 body:{"right":"front|up|side|chest|down|id","left":…,"crouch":0〜1,"lean":度,"turn":度}(保持される)。腕の角度は "right":{"elev":度,"az":度,"bend":度}("+45"で足し引き)。',
+  label:v=>'身体: '+[v.move?moveLabel(v.move):'',v.verb?v.verb+(v.target?' '+v.target:v.put!=null?' '+(typeof v.put==='string'?v.put:JSON.stringify(v.put)):''):'',v.pose?poseLabel(v.pose):''].filter(Boolean).join(' / '),
+  hint:()=>' 身体操作: 返答JSONの任意項目 body で、自分の手で物を扱えます。形式 {"verb":"take","target":"物のid"}(手を指定するなら "hand":"right"|"left")。verb: take=取る / putback=持っている物を元の場所へ戻す / reach=手を伸ばす(伸ばしたまま保つ。持っている物を target にすると、持ったまま前へ差し出す) / rest=待機ポーズに戻る。姿勢も同じ body に書けます(verb と一緒でも、姿勢だけでも可): "right"/"left"=手の行き先("front"前へ差し出す/"up"上へ掲げる/"side"横へ広げる/"chest"胸の前/"forward_up"斜め上/"low"前の下の方/"down"楽に下ろす/物のid/{"f":前,"u":上,"o":外}を腕の長さの割合-1〜1で)、"crouch"=しゃがむ深さ0〜1(0で立つ)、"lean"=上体の傾き(度、前が+)、"turn"=体の向き(度、左が+)。例 {"right":"up","crouch":0.5}。腕の角度でも書けます: {"right":{"elev":90,"az":90,"bend":0}}(elev=腕を上げる角度 0下・90水平・180真上、az=向き 0前・90横、bend=肘の曲げ 0まっすぐ)。"+45" のように書くと今の角度からの足し引き(例 {"left":{"elev":"+45"}})。今の角度は【身体イメージ】の「腕の角度」にあります。角度や「まっすぐ」「水平」を頼まれたらこの形を使ってください。決まった待機の形はなく、姿勢は次の指示まで保たれます。自分の気持ちや話に合わせて自由に体を動かしてください。床の低い物は、取る・戻す時に体が自分でしゃがんで前かがみになります。腕や重心の細かい計算は体の動作モジュールが自分で行い、終わると結果が下の【身体イメージ】に載ります(読み取り専用で、あなたは書き換えられません)。届かない物は「届かない」と報告されます。操作のあとの言葉は、報告の内容に合わせてください。いまの体の様子は【身体イメージ】に載ります。 歩く(部屋の中だけ): {"walk":"物のid"}=その物の前まで歩く(着いたらその物の方を向く。そのあと take などができる) / {"walk":{"forward":1,"right":0.5}}=体から見て前へ1m・右へ0.5m(後ろ・左はマイナス) / {"walk":"center"}=部屋の中央へ / {"walk":"stop"}=止まる。向きだけ変える: {"face":"物のid"|"camera"|角度(右回りが+)}。 置く: {"verb":"put","target":"here"}=持っている物を体の前の床に置く / "target":"物のid"=その物の横に置く / "target":{"forward":0.5,"right":0.3}=体から見た所(手の届く所だけ)。置いた所がその物の新しい居場所になる(putback はそこへ戻す)。歩いて行って置くなら walk と一緒に書く。部屋の物は好きな所へ並べ替えてよい。壁や物にぶつかりそうなら手前で止まり、そう報告されます。',
+  hintShort:()=>(Place.current==='room'?'歩く body:{"walk":"id|center|stop"|{"forward":m,"right":m}} / 向く body:{"face":"id|camera"|度} / 置く body:{"verb":"put","target":"here|id|{forward,right}"}。':'')+'身体操作は body:{"verb":"take|putback|put|reach|rest","target":"id"} / 姿勢 body:{"right":"front|up|side|chest|down|id","left":…,"crouch":0〜1,"lean":度,"turn":度}(保持される)。腕の角度は "right":{"elev":度,"az":度,"bend":度}("+45"で足し引き)。',
 });
-Bus.on('brain:out',o=>{if(!o.body)return;if(o.body.pose)BodyAct.pose(o.body.pose);if(o.body.verb)BodyAct.run(o.body)});
+Bus.on('brain:out',async o=>{if(!o.body)return;if(o.body.pose)BodyAct.pose(o.body.pose);
+  const hand=()=>o.body.verb==='put'?PutPlace.put(o.body.put,'ai'):BodyAct.run(o.body);
+  if(o.body.move){const r=await Loco.go(o.body.move,'ai');if(o.body.verb&&(!r||r.ok))hand();return}   // 歩いてから手を使う(例: 歩いて行って取る・歩いて行って置く)
+  if(o.body.verb)hand()});
+const moveLabel=m=>m.stop?'止まる':m.face!=null?'向く '+m.face:m.item?'歩く→'+m.item:m.center?'歩く→中央':m.x!=null?'歩く→('+m.x+','+m.z+')':'歩く 前'+(m.forward||0)+'m 右'+(m.right||0)+'m';
 // 身体イメージ(状態): 視床を通って大脳へ。体のソフトの版も添える
 BrainExt.push({key:'bodyimg',state:true,base:.9,changedAt:()=>BodyImage.reader.get().last?.t||0,parse:()=>null,
   hint:()=>{const t=BodyImage.reader.text();return t?'\n\n'+t+'\n体のソフトの版: aivtuber_chat '+APP_VERSION:''},
@@ -3423,7 +3709,7 @@ BrainExt.push({key:'bodyimg',state:true,base:.9,changedAt:()=>BodyImage.reader.g
 // 脳幹へ: 釣り合いが取れない姿勢が続いたら、待機ポーズへ戻る反射
 Bus.on('body:strain',d=>Stem.fire('balance',{src:'body',why:d.why}));
 // 言ったのに動いていない: 返事が体を動かすと言っているのに body が無いとき、経験ログと画面に残す(次の返事でAIが気づいてやり直せる。API消費なし)
-const SAY_MOVE=/(上げ|あげ|挙げ|下ろ|おろ|戻し|もどし|戻す|しゃが|かが[んめ]|立ち上が|立った|立つね|掲げ|伸ばし|のばし|差し出|広げ|構え|調整|角度|まっすぐ|水平|斜め)/;
+const SAY_MOVE=/(歩い|歩く|歩こ|近づ|向かう|振り向|向きを変え|上げ|あげ|挙げ|下ろ|おろ|戻し|もどし|戻す|しゃが|かが[んめ]|立ち上が|立った|立つね|掲げ|伸ばし|のばし|差し出|広げ|構え|調整|角度|まっすぐ|水平|斜め)/;
 const ARM_GESTURES=['wave'];   // 腕そのものを動かす動作(これがあれば言葉どおりとみなす)。頷く・首かしげ等は腕を動かさない
 Bus.on('brain:out',o=>{
   if(o.body||o.plan?.length||ARM_GESTURES.includes(o.gesture)||!vrm)return;
@@ -3469,7 +3755,7 @@ const Vision=(()=>{
     return {pos,dir,fwd,right};
   };
   const items=()=>{const st=BodyAct.state();return World.items.filter(i=>i.id!=='avatar').map(i=>({id:i.id,name:i.name,pos:i.group.position.clone().add(new V(0,i.h/2,0)),
-    state:i.ctl?.stateLabel||null,held:st.holding===i.id,self:st.busy&&st.target===i.id}))};
+    state:i.ctl?.stateLabel||(()=>{try{return Life.stageOf(i)}catch{return null}})(),held:st.holding===i.id,self:st.busy&&st.target===i.id}))};
   const reach=id=>{const r=BodyImage.reader.get().reachable.find(x=>x.id===id);return r?!!r.reachable:null};
   const core=createVision({THREE,eye,sources:[items],reach});
   let on=store.get('vision','1')!=='0';
@@ -3523,6 +3809,8 @@ const Integrator=(()=>{
   Bus.on('env:changed',e=>{if(e.by==='init')return;obs('env','環境が'+e.text,TRUTH[e.by]||null)});
   Bus.on('vision:event',e=>{if(e.kind==='moved')obs('pos:'+e.id,e.name+'が動いた')});
   Bus.on('body:result',r=>{if(r.ok)obs('body','体: '+r.text)});
+  Bus.on('place:changed',e=>obs('place','場所が'+e.text,TRUTH[e.by]||null));
+  Bus.on('life:changed',e=>obs('item:'+e.id,e.text,'auto'));
   Bus.on('user:input',e=>{if(e?.source!=='body'&&e?.source!=='affect')obs('user','相手が話しかけた','ui')});
   function snapshot(){   // インナーワールド Z(t): 自分・物・相手・世界の、いまの要約
     const img=BodyImage.reader.get(),st=BodyAct.state();
@@ -3568,6 +3856,7 @@ const Affect=(()=>{
   Bus.on('body:result',r=>{af.appraise({kind:r.ok?'success':'fail',target:r.target||null});tgt(r.target)});
   Bus.on('integrate:event',e=>af.appraise({kind:e.self?'agency':'surprise',w:e.self?1:.7}));
   Bus.on('vision:event',e=>{if(e.kind==='new')af.appraise({kind:'novel',target:e.id})});
+  Bus.on('place:changed',()=>af.appraise({kind:'novel'}));
   // 欲求が高いとき、自分から動く(APIなし)。人恋しさで話しかけるのは任意(API・3分に1回まで)
   function spontaneous(idle){
     if(!$('affectAuto')?.checked)return;const w=af.want(),t=Date.now();
@@ -3579,6 +3868,11 @@ const Affect=(()=>{
       Integrator.action({sig:'body:babble',text:'自分で試した腕の動き'});BodyAct.pose({[side]:{arm}});
       setTimeout(()=>{const cur=BodyAct.posture().data.goals[side];if(cur?.arm&&cur.arm.elev===arm.elev&&cur.arm.az===arm.az)BodyAct.pose({[side]:null})},3000);
       af.satisfy('boredom',.4);note('退屈なので、'+(side==='right'?'右':'左')+'腕を動かしてみた');
+    }else if(w.drive==='curiosity'&&Place.current==='room'&&!Loco.walking()&&$('roamAuto')?.checked!==false&&Math.random()<.7){   // 部屋では歩いて見に行く(探索)
+      const fr=RoomMap.frontier(Loco.pose());
+      if(fr){Loco.go({x:fr.x,z:fr.z,label:'部屋の'+fr.region},'affect');af.satisfy('curiosity',.45);note('気になって、まだ'+(fr.kind==='unseen'?'よく見ていない':'行ったことのない')+fr.region+'の方へ歩いてみた')}
+      else{const s=Vision.seen().filter(r=>!r.held);if(!s.length){af.satisfy('curiosity',.2);return}const it=s[Math.floor(Math.random()*s.length)];
+        Loco.go({item:it.id},'affect');af.satisfy('curiosity',.4);note('気になって'+it.name+'の近くへ行ってみた')}
     }else if(w.drive==='curiosity'){   // 気になる物を見に行く(視線)
       const s=Vision.seen();if(!s.length){af.satisfy('curiosity',.2);return}const it=s[Math.floor(Math.random()*s.length)];
       Gaze.look(it.id);setTimeout(()=>Gaze.look('camera'),3500);af.satisfy('curiosity',.35);note('気になって'+it.name+'を見た');
@@ -3588,7 +3882,7 @@ const Affect=(()=>{
       if($('affectTalk')?.checked&&t-lastTalk>180000){lastTalk=t;Bus.emit('user:input',{text:'【内側から】人恋しさが高まっています。いまの気分のまま、自分から相手に話しかけてください。',source:'affect'})}
     }
   }
-  setInterval(()=>{const idle=(Date.now()-lastInput)/1000,moving=BodyAct.busy()||Motion.mods.some(m=>m.active?.());
+  setInterval(()=>{const idle=(Date.now()-lastInput)/1000,moving=BodyAct.busy()||(()=>{try{return Loco.walking()}catch{return false}})()||Motion.mods.some(m=>m.active?.());
     af.step(1,{moving,userIdle:idle,busy:Voice.speaking});spontaneous(idle);Board.set('mood',af.mood().v.toFixed(2),'affect');Bus.emit('affect:changed')},1000);
   BrainExt.push({key:'affect',state:true,base:.5,changedAt:()=>af.recent().slice(-1)[0]?.t||0,boost:()=>af.want()?.2:0,parse:()=>null,
     hint:()=>'\n\n'+af.text(),hintShort:()=>af.text().replace(/\n/g,' ').replace(/^【気分と欲求】\([^)]*\)/,'気分と欲求:')});
@@ -3597,17 +3891,219 @@ const Affect=(()=>{
 })();
 (()=>{ // 気分と欲求の表示(身体パネル)
   const box=document.createElement('div');box.style.cssText='margin-top:6px;font-size:12px';
-  box.innerHTML='<label style="margin:0"><input type="checkbox" id="affectAuto"> 欲求が高いとき自分で動く(APIなし)</label> <label style="margin:0"><input type="checkbox" id="affectTalk"> 人恋しいとき自分から話しかける(API・3分に1回まで)</label><div id="affectView" style="color:var(--dim);margin-top:2px"></div>';
+  box.innerHTML='<label style="margin:0"><input type="checkbox" id="affectAuto"> 欲求が高いとき自分で動く(APIなし)</label> <label style="margin:0"><input type="checkbox" id="affectTalk"> 人恋しいとき自分から話しかける(API・3分に1回まで)</label> <label style="margin:0"><input type="checkbox" id="roamAuto"> 部屋では気になる所へ自分で歩く(探索)</label><div id="affectView" style="color:var(--dim);margin-top:2px"></div>';
   $('visionImg').parentElement.after(box);
-  for(const [id,def] of [['affectAuto','1'],['affectTalk','0']]){$(id).checked=store.get(id,def)==='1';$(id).addEventListener('change',()=>store.set(id,$(id).checked?'1':'0'))}
+  for(const [id,def] of [['affectAuto','1'],['affectTalk','0'],['roamAuto','1']]){$(id).checked=store.get(id,def)==='1';$(id).addEventListener('change',()=>store.set(id,$(id).checked?'1':'0'))}
   const bar=v=>'■'.repeat(Math.round(v*5))+'□'.repeat(5-Math.round(v*5));
   Bus.on('affect:changed',()=>{const m=Affect.mood(),d=Affect.drives();$('affectView').textContent='気分: 快'+m.v.toFixed(2)+' 覚醒'+m.a.toFixed(2)+' / '+Object.entries(d).map(([k,v])=>Affect.DRIVE_JP[k]+bar(v)).join(' ')});
   Bus.on('affect:act',e=>bubble('sys','(内側から) '+e.text));
 })();
 
+// ===== 場所(ステージ): 対面・室内・外部。AIの設定は変えず、環境だけが変わる。AIも act {"target":"place"} で自分で変えられる =====
+// 対面=今までの形(カメラの前)。室内=5m四方の部屋(壁・床・物・跳ねるカエル・育つ植物)。外部=外の世界の認識(準備中。将来カメラやマジックハンドをつなぐ)
+const ROOM=5;   // 室内の一辺(m)。部屋の中心が原点
+const Place=(()=>{
+  const JP={face:'対面',room:'室内',ext:'外部認識'};
+  let cur=store.get('place','face');if(!JP[cur])cur='face';let busy=false;
+  const g=new THREE.Group();scene.add(g);
+  const floorM=new THREE.MeshStandardMaterial({color:0xb9a88c,roughness:.9}),wallM=new THREE.MeshStandardMaterial({color:0xe8e2d6,roughness:.95,transparent:true,opacity:.35,depthWrite:false,side:THREE.DoubleSide});
+  const floor=new THREE.Mesh(new THREE.PlaneGeometry(ROOM,ROOM),floorM);floor.rotation.x=-Math.PI/2;floor.position.y=-.002;g.add(floor);
+  const WH=2.4;for(const [x,z,ry] of [[0,-ROOM/2,0],[0,ROOM/2,0],[-ROOM/2,0,Math.PI/2],[ROOM/2,0,Math.PI/2]]){const w=new THREE.Mesh(new THREE.BoxGeometry(ROOM,WH,.06),wallM);w.position.set(x,WH/2,z);w.rotation.y=ry;g.add(w)}
+  const extFloor=new THREE.Mesh(new THREE.CircleGeometry(6,48),new THREE.MeshStandardMaterial({color:0x2a3140,roughness:1}));extFloor.rotation.x=-Math.PI/2;extFloor.position.y=-.002;scene.add(extFloor);
+  const show=()=>{g.visible=cur==='room';extFloor.visible=cur==='ext';World.grid.visible=cur==='face'};
+  const desc=()=>cur==='room'?'室内(5m四方の部屋。四方を壁に囲まれている。中を歩ける。体の位置は【体の位置】に)':cur==='ext'?'外部認識(外の世界を感じ取る場所。まだ準備中で、目や手はつながっていない)':'対面(カメラの前で、相手と向かい合って話す場所)';
+  const ACTS=[{id:'face',label:'対面へ',aliases:['対面','向かい合う','カメラの前','対面モード']},{id:'room',label:'部屋へ',aliases:['室内','部屋','お部屋','室内モード']},{id:'ext',label:'外部認識へ',aliases:['外部','外','外部認識モード']}];
+  async function go(to,by='ui'){
+    if(!JP[to]||to===cur||busy)return false;busy=true;const from=cur;
+    try{
+      if(BodyAct.holding())await BodyAct.run({verb:'putback',force:true});   // 持っている物は元の場所へ戻してから移る
+      BodyAct.run({verb:'rest'});
+      cur=to;store.set('place',cur);await World.switchPlace(cur);show();Vision.reset?.();
+      CamRig.to(cur==='room'?'overview':'bust');
+      Board.set('place',cur,'place');Bus.emit('place:changed',{from,to,by,text:JP[from]+'→'+JP[to]});
+    }finally{busy=false}
+    return true;
+  }
+  const item={id:'place',name:'場所',ctl:{actions:ACTS,stateLabel:'',describe:()=>'場所(id=place) 今:'+JP[cur]+' 操作: '+ACTS.map(a=>a.label+'['+a.id+']').join(' / ')+'(気分で自由に変えてよい。変えたら一言そえる)',paramInfo:()=>[],paramValues:()=>({})}};
+  Object.defineProperty(item.ctl,'stateLabel',{get:()=>JP[cur]});
+  BrainExt.push({key:'place',state:true,base:.7,changedAt:()=>lastT,parse:()=>null,
+    hint:()=>'\n\n【いる場所】'+desc()+'。ここにある物: '+(World.items.filter(i=>i.id!=='avatar').map(i=>i.name+'(id='+i.id+')').join('、')||'なし')+'。場所は act {"target":"place","action":"face|room|ext"} で自分の気分で変えられます(変えたら一言そえる。相手に聞いてもよい)。',
+    hintShort:()=>'いる場所: '+JP[cur]+'。'});
+  let lastT=0;Bus.on('place:changed',()=>{lastT=Date.now()});
+  Anatomy.add('Place','場所(環境のステージ)','coord');
+  return {item,go,get current(){return cur},JP,show,desc,act:(a,p,by)=>go(a,by)};
+})();
+Place.show();if(Place.current!=='face')World.switchPlace(Place.current).then(()=>{Place.show();CamRig.to(Place.current==='room'?'overview':'bust')});
+Bus.on('place:changed',e=>{Experience.note(e.by==='ai'?'ai':e.by,(e.by==='ai'?'自分で':'ユーザーの操作で')+'場所が'+e.text+'に変わった');bubble('sys','場所: '+e.text)});
+(()=>{ // 場所の切り替えボタン(環境パネル)
+  const row=document.createElement('div');row.className='row';row.style.cssText='gap:6px;flex-wrap:wrap;margin-top:6px';row.append('場所: ');
+  for(const [id,lab] of [['face','対面'],['room','室内'],['ext','外部認識(準備中)']]){const b=document.createElement('button');b.type='button';b.textContent=lab;b.addEventListener('click',()=>Place.go(id,'ui'));row.appendChild(b)}
+  $('envBox').appendChild(row);
+})();
+// ===== 歩く(身体操作の続き): 自前の脚IKで一歩ずつ。歩けるのは部屋(室内)の中だけ。ルールは locomotion_rules.md =====
+// LLM: body:{"walk":"物のid"|"center"|"stop"|{"forward":m,"right":m}|{"x":m,"z":m}} / 向きだけ body:{"face":"物のid"|"camera"|角度(右回り+)}
+const Loco=(()=>{
+  const objR=it=>Math.max(.08,(it.maxDim||.3)*(it.h/(it.baseH||it.h||1))/2*.8);   // 物の床での半径(だいたい)
+  const loco=createLocomotion({THREE,getVrm:()=>vrm,root:modelRoot,solveArm,
+    bounds:()=>Place.current==='room'?{minX:-ROOM/2,maxX:ROOM/2,minZ:-ROOM/2,maxZ:ROOM/2}:null,
+    obstacles:()=>World.items.filter(i=>i.id!=='avatar'&&(i.y||0)<.6&&BodyAct.holding()!==i.id).map(i=>({id:i.id,name:i.name,x:i.x,z:i.z,r:objR(i)})),
+    busyLegs:()=>(BodyAct.posture().data.crouch||0)>.03});
+  const D=180/Math.PI;
+  const DIR8=['北','北東','東','南東','南','南西','西','北西'];   // 部屋の向き: 北=奥(-z)・東=右(+x)。部屋全体のカメラから見た向き
+  const compass=h=>{const deg=((Math.atan2(Math.sin(h),-Math.cos(h))*D)+360)%360;return DIR8[Math.round(deg/45)%8]};   // h: 0=+z(南)
+  const where=()=>{const p=loco.pose(),f=v=>Math.abs(v).toFixed(1);
+    const walls=[['北',p.z+ROOM/2],['南',ROOM/2-p.z],['東',ROOM/2-p.x],['西',p.x+ROOM/2]].sort((a,b)=>a[1]-b[1])[0];
+    const c=Math.hypot(p.x,p.z)<.15?'部屋の中央':'部屋の中央から'+[p.x>.05?'東へ'+f(p.x)+'m':p.x<-.05?'西へ'+f(p.x)+'m':'',p.z<-.05?'北へ'+f(p.z)+'m':p.z>.05?'南へ'+f(p.z)+'m':''].filter(Boolean).join('・');
+    return c+'、'+compass(p.h)+'を向いている。いちばん近い壁は'+walls[0]+'の壁(あと'+walls[1].toFixed(1)+'m)'};
+  let job=null;
+  // 回り道: 床の物(よける物)を体の半径だけ太らせて、地図の上で道を引く。まっすぐ行けるなら途中の点は無し
+  function route(x,z,target='',stopAt=0){try{
+    const p=loco.pose(),obs=World.items.filter(i=>i.id!=='avatar'&&i.id!==target&&(i.y||0)<.6&&BodyAct.holding()!==i.id).map(i=>({x:i.x,z:i.z,r:objR(i)+.24}));
+    let gx=x,gz=z;if(stopAt>0){const d=Math.hypot(x-p.x,z-p.z)||1;gx=x+(p.x-x)/d*stopAt;gz=z+(p.z-z)/d*stopAt}
+    const path=RoomMap.plan({x:p.x,z:p.z},{x:gx,z:gz},(qx,qz)=>obs.some(o=>Math.hypot(o.x-qx,o.z-qz)<o.r));
+    return path&&path.length>1?path.slice(0,-1):null}catch{return null}}
+  const save=()=>{if(Place.current==='room'){const p=loco.pose();store.set('roomPose',JSON.stringify({x:+p.x.toFixed(3),z:+p.z.toFixed(3),h:+p.h.toFixed(3)}))}};
+  const report=(res,m)=>{const r={ok:res.ok,verb:m.face?'face':'walk',target:m.item||'',text:res.text,summary:'位置: '+where()+'。'+BodyAct.posture().summary,t:Date.now()};
+    BodyImage.writer.note({verb:r.verb,target:r.target,ok:r.ok,text:r.text});Bus.emit('body:result',r);return r};
+  /** 歩く指示を実行する。m: {item}|{x,z}|{forward,right}|{center}|{stop}|{face:item|'camera'|deg} */
+  async function go(m,by='ai'){
+    if(m.stop){loco.stop();return null}
+    if(Place.current!=='room')return report({ok:false,text:'歩けるのは部屋(室内)の中だけです。いまは'+Place.JP[Place.current]+'なので、その場から動けません'},m);
+    if(!vrm)return report({ok:false,text:'体が読み込まれていません'},m);
+    if((BodyAct.posture().data.crouch||0)>.03)BodyAct.pose({crouch:0});   // しゃがんでいたら、まず立つ
+    const p=loco.pose();let pr,label;
+    if(m.face!=null){
+      if(m.face==='camera'){label='こちら';pr=loco.turnTo({x:cam.position.x,z:cam.position.z})}
+      else if(typeof m.face==='number'){label='右へ'+m.face+'°';pr=loco.turnTo({h:p.h-m.face/D})}
+      else{const it=World.find(m.face);if(!it)return report({ok:false,text:'見つからない物の方は向けません: '+m.face},m);label=it.name;Gaze.look(it.id);pr=loco.turnTo({x:it.x,z:it.z})}
+      Integrator.action({sig:'body:turn',text:'自分で向きを変えた'});
+      const res=await pr;if(res.ok)res.text=label+'の方を向きました';save();return report(res,m);
+    }
+    if(m.item){const it=World.find(m.item);if(!it)return report({ok:false,text:'部屋に無い物の所へは行けません: '+m.item},m);
+      if(BodyAct.holding()===it.id){const hm=BodyAct.home();if(!hm)return report({ok:false,text:it.name+'は自分で持っています'},m);   // 持っている物 → その物の元の場所へ
+        label=it.name+'の元の場所';pr=loco.walkTo({x:hm.x,z:hm.z,stopAt:objR(it)+.3,target:it.id,label})}
+      else{label=it.name+'の前';Gaze.look(it.id);pr=loco.walkTo({x:it.x,z:it.z,stopAt:objR(it)+.3,target:it.id,label,via:route(it.x,it.z,it.id,objR(it)+.3)})}}
+    else if(m.center){label='部屋の中央';pr=loco.walkTo({x:0,z:0,label,via:route(0,0)})}
+    else if(m.x!=null){label=m.label||'('+m.x.toFixed(1)+','+m.z.toFixed(1)+')';pr=loco.walkTo({x:m.x,z:m.z,label,via:route(m.x,m.z)})}
+    else{const fw=m.forward||0,rt=m.right||0,x=p.x+Math.sin(p.h)*fw-Math.cos(p.h)*rt,z=p.z+Math.cos(p.h)*fw+Math.sin(p.h)*rt;
+      label=[fw?(fw>0?'前へ':'後ろへ')+Math.abs(fw)+'m':'',rt?(rt>0?'右へ':'左へ')+Math.abs(rt)+'m':''].filter(Boolean).join('・')||'その場';pr=loco.walkTo({x,z,label,via:route(x,z)})}
+    Integrator.action({sig:'body:walk',text:'自分で歩いた('+label+')'});job={label,by};Bus.emit('loco:start',{label,by});
+    const res=await pr;job=null;save();
+    if(res.ok&&!/壁/.test(res.text))res.text=label+'まで歩きました('+res.dist.toFixed(1)+'m・'+res.steps+'歩)';
+    else if(res.ok)res.text=res.text+'('+label+'へ向かう途中。'+res.dist.toFixed(1)+'m・'+res.steps+'歩)';
+    return report(res,m);
+  }
+  window.locoTick=dt=>loco.update(dt);
+  CamRig.setAvatar(()=>{const p=loco.pose();return {x:p.x,z:p.z,ry:p.h}});
+  // 場所が変わったら体の位置を置き直す(部屋では前にいた所、それ以外は原点で正面)
+  const place=()=>{let p={x:0,z:0,h:0};if(Place.current==='room'){try{p={...p,...JSON.parse(store.get('roomPose','null')||'{}')}}catch{}}loco.setPose(p)};
+  Bus.on('place:changed',place);place();
+  Anatomy.add('Loco','歩く(脚のIK・体の位置)','coord');
+  return {go,where,pose:()=>loco.pose(),walking:()=>loco.walking(),state:()=>({...loco.state(),label:job?.label||''}),stop:()=>loco.stop(),core:loco};
+})();
+// LLMの body の walk / face を読む
+function parseMove(o){
+  let w=o.walk;const f=o.face;
+  if(w==null&&String(o.verb||'').toLowerCase()==='walk')w=o.target||o.to||'';
+  if(f!=null&&f!==''){if(typeof f==='string'){const s=f.trim();if(/^(camera|you|user|こちら|あなた)$/i.test(s))return {face:'camera'};if(World.find(s))return {face:s};if(Number.isFinite(+s))return {face:+s}}
+    else if(Number.isFinite(+f))return {face:+f};Bus.emit('error','AIが知らない向きを指定しました: '+JSON.stringify(f).slice(0,40));return null}
+  if(w==null||w==='')return null;
+  if(typeof w==='string'){const s=w.trim().toLowerCase();
+    if(/^(stop|止まる|とまる)$/.test(s))return {stop:true};if(/^(center|centre|middle|中央|まんなか|真ん中)$/.test(s))return {center:true};
+    const it=World.find(s)||World.items.find(i=>i.name===w.trim());if(it)return {item:it.id};
+    Bus.emit('error','AIが世界に無い行き先を指定しました: '+w);return null}
+  if(typeof w==='object'){
+    if(typeof w.to==='string'||typeof w.id==='string')return parseMove({walk:w.to||w.id});
+    const n=k=>Number.isFinite(+w[k])?+w[k]:0;
+    if(Number.isFinite(+w.x)&&Number.isFinite(+w.z))return {x:Math.max(-2.5,Math.min(2.5,+w.x)),z:Math.max(-2.5,Math.min(2.5,+w.z))};
+    const fw=n('forward')-n('back'),rt=n('right')-n('left');if(fw||rt)return {forward:Math.max(-5,Math.min(5,fw)),right:Math.max(-5,Math.min(5,rt))};
+  }
+  Bus.emit('error','AIの歩く指示が読めませんでした: '+JSON.stringify(w).slice(0,40));return null;
+}
+BrainExt.push({key:'where',state:true,base:.6,changedAt:()=>Loco.state().walking?Date.now():0,parse:()=>null,
+  hint:()=>Place.current==='room'?'\n\n【体の位置】'+Loco.where()+'。'+(Loco.walking()?'いま歩いている('+Loco.state().label+'へ)。':'')+'部屋の向き: 北=奥・南=手前・東=右・西=左(部屋全体のカメラから見て)。':'',
+  hintShort:()=>Place.current==='room'?'体の位置: '+Loco.where()+'。':''});
+// ===== 部屋の地図(海馬): 歩いた所・見た所・物を最後に見た場所を覚える。道順(回り道)と、好奇心で見に行く先にも使う =====
+const RoomMap=(()=>{
+  const map=createRoomMap({size:ROOM,cell:.25});
+  try{map.load(JSON.parse(store.get('roomMap','null')))}catch{}
+  let tm=0,lastT=0;const save=()=>{clearTimeout(tm);tm=setTimeout(()=>{try{store.set('roomMap',JSON.stringify(map.dump()))}catch{}},2000)};
+  setInterval(()=>{if(Place.current!=='room'||!vrm)return;const p=Loco.pose();map.visit(p.x,p.z);map.look(p,150);
+    for(const r of Vision.seen()){const mv=map.saw(r.id,r.name,r.pos[0],r.pos[2]);
+      if(mv&&mv.since>20000)Experience.note('see','目で見て: 前に'+mv.from.region+'で見た'+r.name+'が、'+mv.to.region+'にあった');}   // 見ていない間に動いていた
+    lastT=Date.now();save()},700);
+  Bus.on('body:result',r=>{if(r.verb==='put'&&r.ok)save()});
+  BrainExt.push({key:'roommap',state:true,base:.45,changedAt:()=>lastT,parse:()=>null,
+    hint:()=>Place.current==='room'?'\n\n'+map.text(Loco.pose()):'',
+    hintShort:()=>{if(Place.current!=='room')return '';const s=map.stats();return '部屋の地図: 見た範囲'+Math.round(s.seen*100)+'%・覚えている物'+s.items+'個。'}});
+  Backup.add({key:'roommap',label:'部屋の地図',count:d=>'物'+(d?.items?.length||0)+'件',export:()=>map.dump(),import:d=>{map.load(d);save()}});
+  Anatomy.add('RoomMap','海馬(部屋の地図・場所の記憶)','integrate');
+  return {...map,save,clearAll:()=>{map.reset();save()}};
+})();
+// 置く(put): 持っている物を、ここ・物の横・体から見た場所に置く。置いた所がその物の新しい居場所になる
+const PutPlace=(()=>{
+  const objR=it=>Math.max(.06,(it.maxDim||.3)*(it.h/(it.baseH||it.h||1))/2*.8);
+  function where(spec){   // → {at:{x,y,z},label} か {err}
+    const held=World.find(BodyAct.holding());if(!held)return {err:'何も持っていません'};
+    const p=Loco.pose(),fx=Math.sin(p.h),fz=Math.cos(p.h),rx=-Math.cos(p.h),rz=Math.sin(p.h),r=objR(held);let x,z,label;
+    if(spec==null||spec===''||/^(here|ここ|足元|前|目の前)$/i.test(String(spec).trim())){const d=.3+r;x=p.x+fx*d;z=p.z+fz*d;label='ここ(体の前の床)'}
+    else if(typeof spec==='string'){const it=World.find(spec.trim())||World.items.find(i=>i.name===spec.trim());if(!it||it.id===held.id)return {err:'置く場所の目印が見つかりません: '+spec};
+      const dx=p.x-it.x,dz=p.z-it.z,d=Math.hypot(dx,dz)||1,g=objR(it)+r+.06,cand=[1,-1].map(sg=>({x:it.x+(-dz/d)*sg*g+dx/d*g*.4,z:it.z+(dx/d)*sg*g+dz/d*g*.4}));   // 目印の横(体から見て左右どちらか。少し手前)
+      const okc=cand.filter(c=>!World.items.some(o=>o.id!==held.id&&o.id!==it.id&&o.id!=='avatar'&&(o.y||0)<.6&&Math.hypot(o.x-c.x,o.z-c.z)<objR(o)+r));const c=(okc.length?okc:cand).sort((a,b)=>Math.hypot(a.x-p.x,a.z-p.z)-Math.hypot(b.x-p.x,b.z-p.z))[0];x=c.x;z=c.z;label=it.name+'の横'}
+    else if(typeof spec==='object'){const fw=+(spec.forward||0)-(+(spec.back||0)),rt=+(spec.right||0)-(+(spec.left||0));
+      if(Number.isFinite(+spec.x)&&Number.isFinite(+spec.z)){x=+spec.x;z=+spec.z;label='('+x.toFixed(1)+','+z.toFixed(1)+')'}
+      else if(Number.isFinite(fw)&&Number.isFinite(rt)&&(fw||rt)){x=p.x+fx*fw+rx*rt;z=p.z+fz*fw+rz*rt;label='体から'+[fw?(fw>0?'前':'後ろ')+Math.abs(fw)+'m':'',rt?(rt>0?'右':'左')+Math.abs(rt)+'m':''].filter(Boolean).join('・')+'の所'}
+      else return {err:'置く場所が読めません'}}
+    else return {err:'置く場所が読めません'};
+    if(Place.current==='room'){const m=ROOM/2-r-.03;x=Math.max(-m,Math.min(m,x));z=Math.max(-m,Math.min(m,z))}
+    for(const o of World.items)if(o.id!==held.id&&o.id!=='avatar'&&(o.y||0)<.6&&Math.hypot(o.x-x,o.z-z)<objR(o)+r)return {err:'そこには'+o.name+'があって置けません'};
+    if(Math.hypot(p.x-x,p.z-z)<.22)return {err:'そこは自分の足元なので置けません'};
+    return {at:{x:+x.toFixed(3),y:0,z:+z.toFixed(3)},label};
+  }
+  async function put(spec,by='ai'){const w=where(spec);
+    if(w.err){const r={ok:false,verb:'put',target:BodyAct.holding()||'',text:w.err,summary:BodyAct.posture().summary,t:Date.now()};BodyImage.writer.note({verb:'put',target:r.target,ok:false,text:r.text});Bus.emit('body:result',r);return r}
+    Integrator.action({sig:'body:put',text:'自分で物を置いた('+w.label+')'});
+    return BodyAct.run({verb:'put',at:w.at,label:w.label})}
+  return {put,where};
+})();
+// ===== 生き物と育つ物(室内): カエルはときどき跳ね、植物は時間で育つ。どちらも持てる。勝手に変わるので「世界・他者」の手がかりになる =====
+const Life=(()=>{
+  const hops=new Map();let growT=0;
+  const STAGE=g=>g<.25?'芽':g<.5?'若葉':g<.8?'つぼみ':'花';
+  function tick(dt){
+    for(const it of World.items){
+      if(it.prim==='frog'){
+        if(BodyAct.holding()===it.id){hops.delete(it.id);continue}
+        let h=hops.get(it.id);
+        if(!h){h={wait:3+Math.random()*6,p:-1};hops.set(it.id,h)}
+        if(h.p<0){h.wait-=dt;if(h.wait<=0){const a=Math.random()*Math.PI*2,d=.25+Math.random()*.4,L=ROOM/2-.3;
+          h.from={x:it.x,z:it.z};h.to={x:Math.max(-L,Math.min(L,it.x+Math.cos(a)*d)),z:Math.max(-L,Math.min(L,it.z+Math.sin(a)*d))};h.p=0;it.group.rotation.y=Math.atan2(h.to.x-h.from.x,h.to.z-h.from.z)}}
+        else{h.p=Math.min(1,h.p+dt/.45);const q=h.p;it.group.position.set(h.from.x+(h.to.x-h.from.x)*q,(it.y||0)+Math.sin(Math.PI*q)*.18,h.from.z+(h.to.z-h.from.z)*q);
+          if(q>=1){h.p=-1;h.wait=3+Math.random()*8;World.update(it.id,{x:h.to.x,z:h.to.z,ry:it.group.rotation.y*180/Math.PI,keep:true,quiet:true})}}
+      }
+    }
+    growT+=dt;if(growT<10)return;growT=0;   // 植物は10秒ごとに少し育つ(約10分で花)
+    for(const it of World.items)if(it.prim==='plant'&&BodyAct.holding()!==it.id){
+      const g0=it.grow||0,g1=Math.min(1,g0+10/600);if(g1===g0)continue;const before=STAGE(g0);
+      World.update(it.id,{grow:g1,h:+(.25+.65*g1).toFixed(3),keep:true,quiet:true});it.group.traverse(o=>{if(o.name==='flower')o.visible=g1>=.8});
+      if(STAGE(g1)!==before)Bus.emit('life:changed',{id:it.id,name:it.name,text:it.name+'が育った('+before+'→'+STAGE(g1)+')',state:STAGE(g1)});
+    }
+  }
+  return {tick,stageOf:it=>it.prim==='plant'?STAGE(it.grow||0):null};
+})();
+Bus.on('life:changed',e=>Experience.note('see','目で見て: '+e.text));
+// ===== 注目マーカー: AIの視線が物に向いているとき、その物の上に小さな印を出す =====
+const AttnMarker=(()=>{
+  const m=new THREE.Mesh(new THREE.ConeGeometry(.05,.1,12),new THREE.MeshBasicMaterial({color:0xffcc33,transparent:true,opacity:.85}));m.rotation.x=Math.PI;m.visible=false;scene.add(m);
+  return {tick(t){const id=Gaze.target(),it=id&&id!=='camera'?Targets.find(id):null;m.visible=!!it&&$('attnMarker')?.checked!==false;
+    if(it){m.position.copy(it.t).add(new THREE.Vector3(0,it.dim*.6+.12+Math.sin(t*3)*.03,0));m.rotation.y=t*2}}};
+})();
+(()=>{const l=document.createElement('label');l.style.cssText='margin:0;display:block;font-size:12px';l.innerHTML='<input type="checkbox" id="attnMarker"> AIが見ている物に印を出す';
+  $('envBox').appendChild(l);$('attnMarker').checked=store.get('attnMarker','1')==='1';$('attnMarker').addEventListener('change',()=>store.set('attnMarker',$('attnMarker').checked?'1':'0'))})();
+
 renderer.setAnimationLoop(()=>{
   const dt=Math.min(clock.getDelta(),.1),t=clock.elapsedTime;
-  CamRig.update(dt);World.tick(dt);Env.tick(dt);
+  CamRig.update(dt);World.tick(dt);Env.tick(dt);Life.tick(dt);AttnMarker.tick(t);
   if(vrm){
     Body.update({dt,t,vrm});
     dbgT-=dt;if(dbgT<0){dbgT=.2;$('dbg').textContent=`動作:${gest.name} ${gest.t.toFixed(1)}s  手${gw.wave.toFixed(2)} 礼${gw.bow.toFixed(2)} 考${gw.think.toFixed(2)} 向${gw.turn.toFixed(2)}`}
@@ -3622,9 +4118,9 @@ bubble('sys','APIキーとモデルを設定して話しかけてみてくださ
 $('autoRestore').checked=store.get('autoRestore','1')!=='0';
 $('autoRestore').addEventListener('change',()=>store.set('autoRestore',$('autoRestore').checked?'1':'0'));
 if($('autoRestore').checked)restoreLastModel();
-window.AIV={Bus,Board,ModuleManager,BrainRouter,Speech,Reflex,Listener,BodyAct,BodyImage:BodyImage.reader,BrainExt,World,Vision,Stem,Thalamus,Anatomy,Integrator,Affect,APP_VERSION};
+window.AIV={Bus,Board,ModuleManager,BrainRouter,Speech,Reflex,Listener,BodyAct,BodyImage:BodyImage.reader,BrainExt,World,Vision,Stem,Thalamus,Anatomy,Integrator,Affect,Place,Life,Loco,RoomMap,PutPlace,APP_VERSION};
 $('appVer').textContent='aivtuber_chat '+APP_VERSION;   // 実験用: コンソールから AIV.Board.set('confidence',.3) などを試せる
 </script>
-<div id="appVer" style="position:fixed;right:calc(env(safe-area-inset-right) + 22px);bottom:calc(env(safe-area-inset-bottom) + 14px);font-size:11px;color:#8a93a8;opacity:.8;pointer-events:none;z-index:9999;white-space:nowrap">v25</div>   <!-- 中身は APP_VERSION から入る(版を上げたら APP_VERSION を更新) -->
+<div id="appVer" style="position:fixed;right:calc(env(safe-area-inset-right) + 22px);bottom:calc(env(safe-area-inset-bottom) + 14px);font-size:11px;color:#8a93a8;opacity:.8;pointer-events:none;z-index:9999;white-space:nowrap">v28</div>   <!-- 中身は APP_VERSION から入る(版を上げたら APP_VERSION を更新) -->
 </body>
 </html>
